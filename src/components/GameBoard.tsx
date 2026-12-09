@@ -20,6 +20,22 @@ export interface ActiveExitAnim {
   travelDistance: number;
 }
 
+export interface MirrorBurstEffect {
+  id: string;
+  mirrorId: string;
+  x: number;
+  y: number;
+  progress: number; // 0..1
+}
+
+export interface BoardExitBurstEffect {
+  id: string;
+  x: number;
+  y: number;
+  angleDeg: number;
+  progress: number; // 0..1
+}
+
 export interface KeyFlightAnim {
   gateId: string;
   start: Point2D;
@@ -57,6 +73,8 @@ interface GameBoardProps {
   blockingGatePulseId: string | null;
   blockingArrowPulseId: string | null;
   activeMirrorHitIds: string[];
+  mirrorBursts: MirrorBurstEffect[];
+  boardExitBursts: BoardExitBurstEffect[];
   activeExitAnim: ActiveExitAnim | null;
   keyFlightAnim: KeyFlightAnim | null;
   gateDestroyAnim: GateDestroyAnim | null;
@@ -91,6 +109,8 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   blockingGatePulseId,
   blockingArrowPulseId,
   activeMirrorHitIds,
+  mirrorBursts,
+  boardExitBursts,
   activeExitAnim,
   keyFlightAnim,
   gateDestroyAnim,
@@ -155,7 +175,13 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     const cy = padding + (mirror.y + 0.5) * cellSize;
     const tileHalf = cellSize * 0.41;
     const barHalf = cellSize * 0.27;
-    const isHit = mirrorHitSet.has(mirror.id);
+    const activeBurst = mirrorBursts.find((b) => b.mirrorId === mirror.id);
+    const isHit = mirrorHitSet.has(mirror.id) || Boolean(activeBurst);
+    const hitScale = activeBurst
+      ? 1 + 0.15 * Math.sin(activeBurst.progress * Math.PI)
+      : isHit
+      ? 1.1
+      : 1;
     const isForward = mirror.orientation === '/';
 
     // '/' goes bottom-left -> top-right; '\' goes top-left -> bottom-right
@@ -170,10 +196,9 @@ export const GameBoard: React.FC<GameBoardProps> = ({
         data-mirror-id={mirror.id}
         data-mirror-orientation={mirror.orientation}
         data-mirror-active={isHit ? 'true' : 'false'}
-        transform={`translate(${cx.toFixed(2)}, ${cy.toFixed(2)}) scale(${
-          isHit ? 1.1 : 1
-        }) translate(${(-cx).toFixed(2)}, ${(-cy).toFixed(2)})`}
-        style={{ transition: 'transform 140ms ease-out' }}
+        transform={`translate(${cx.toFixed(2)}, ${cy.toFixed(2)}) scale(${hitScale.toFixed(
+          3
+        )}) translate(${(-cx).toFixed(2)}, ${(-cy).toFixed(2)})`}
       >
         {/* Subtle warm-craft square housing aligned cleanly with the dotted grid */}
         <rect
@@ -182,9 +207,9 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           width={tileHalf * 2}
           height={tileHalf * 2}
           rx={Math.max(5, cellSize * 0.18)}
-          fill={isHit ? '#FFF5DC' : '#FBF7F0'}
+          fill={isHit ? '#FFF4D6' : '#FBF7F0'}
           stroke={isHit ? '#D4A13B' : '#D5C3A8'}
-          strokeWidth={isHit ? 2.2 : 1.5}
+          strokeWidth={isHit ? 2.4 : 1.5}
         />
 
         {/* Diagonal wood/gold mirror blade */}
@@ -226,25 +251,114 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           stroke={isHit ? '#D4A13B' : '#6B4F3B'}
           strokeWidth={1.6}
         />
+      </g>
+    );
+  };
 
-        {/* Contact glint bursts when an arrow bends off this mirror */}
-        {isHit && (
-          <g pointerEvents="none">
-            <circle
-              cx={cx}
-              cy={cy}
-              r={tileHalf * 1.15}
-              fill="none"
-              stroke="#D4A13B"
-              strokeWidth={1.8}
-              opacity={0.65}
-            />
-            <circle cx={cx - tileHalf * 0.85} cy={cy - tileHalf * 0.85} r={2.4} fill="#D4A13B" />
-            <circle cx={cx + tileHalf * 0.85} cy={cy - tileHalf * 0.85} r={2.2} fill="#E7C16B" />
-            <circle cx={cx - tileHalf * 0.85} cy={cy + tileHalf * 0.85} r={2.2} fill="#E7C16B" />
-            <circle cx={cx + tileHalf * 0.85} cy={cy + tileHalf * 0.85} r={2.4} fill="#D4A13B" />
-          </g>
-        )}
+  const renderMirrorBursts = () => {
+    if (mirrorBursts.length === 0) return null;
+    const sparkleAngles = [0, 45, 90, 135, 180, 225, 270, 315];
+
+    return (
+      <g pointerEvents="none" data-testid="mirror-reflection-effects">
+        {mirrorBursts.map((burst) => {
+          const p = burst.progress;
+          const easeOut = 1 - Math.pow(1 - p, 2);
+          const ringRadius = cellSize * (0.28 + easeOut * 0.56);
+          const fade = Math.max(0, 1 - p * 1.05);
+
+          return (
+            <g key={burst.id} data-mirror-burst={burst.mirrorId}>
+              {/* Subtle warm reflection light flash & ring */}
+              <circle
+                cx={burst.x}
+                cy={burst.y}
+                r={cellSize * (0.36 + easeOut * 0.18)}
+                fill="#F9DF96"
+                opacity={Math.max(0, (1 - p * 1.4) * 0.42)}
+              />
+              <circle
+                cx={burst.x}
+                cy={burst.y}
+                r={ringRadius}
+                fill="none"
+                stroke="#D4A13B"
+                strokeWidth={2}
+                opacity={fade * 0.75}
+              />
+
+              {/* 8 small sparkle particles radiating outward during reflection */}
+              {sparkleAngles.map((deg, idx) => {
+                const rad = (deg * Math.PI) / 180;
+                const distPx =
+                  cellSize * (0.24 + easeOut * (idx % 2 === 0 ? 0.56 : 0.4));
+                const sx = burst.x + Math.cos(rad) * distPx;
+                const sy = burst.y + Math.sin(rad) * distPx;
+                const r =
+                  (idx % 2 === 0 ? 3.0 : 2.1) * Math.max(0.2, 1 - p * 0.65);
+
+                return (
+                  <circle
+                    key={deg}
+                    cx={sx}
+                    cy={sy}
+                    r={r}
+                    fill={idx % 2 === 0 ? '#D4A13B' : '#FFFDF9'}
+                    stroke={idx % 2 === 0 ? undefined : '#D4A13B'}
+                    strokeWidth={idx % 2 === 0 ? undefined : 0.8}
+                    opacity={fade}
+                  />
+                );
+              })}
+            </g>
+          );
+        })}
+      </g>
+    );
+  };
+
+  const renderBoardExitBursts = () => {
+    if (boardExitBursts.length === 0) return null;
+
+    return (
+      <g pointerEvents="none" data-testid="board-exit-effects">
+        {boardExitBursts.map((burst) => {
+          const p = burst.progress;
+          const easeOut = 1 - Math.pow(1 - p, 2);
+          const fade = Math.max(0, 1 - p * 1.1);
+          const baseRad = (burst.angleDeg * Math.PI) / 180;
+          const spreadOffsets = [-0.65, -0.25, 0, 0.25, 0.65];
+
+          return (
+            <g key={burst.id}>
+              <circle
+                cx={burst.x}
+                cy={burst.y}
+                r={cellSize * (0.18 + easeOut * 0.42)}
+                fill="none"
+                stroke="#D4A13B"
+                strokeWidth={1.8}
+                opacity={fade * 0.65}
+              />
+              {spreadOffsets.map((deltaRad, idx) => {
+                const ang = baseRad + deltaRad;
+                const distPx = cellSize * (0.15 + easeOut * 0.52);
+                const px = burst.x + Math.cos(ang) * distPx;
+                const py = burst.y + Math.sin(ang) * distPx;
+                return (
+                  <circle
+                    key={idx}
+                    cx={px}
+                    cy={py}
+                    r={2.4 * (1 - p * 0.5)}
+                    fill={idx % 2 === 0 ? '#D4A13B' : '#8C715B'}
+                    opacity={fade * 0.85}
+                  />
+                );
+              })}
+            </g>
+          );
+        })}
       </g>
     );
   };
@@ -288,8 +402,8 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     );
 
     const opacity =
-      isExiting && activeExitAnim!.progress > 0.78
-        ? Math.max(0, 1 - (activeExitAnim!.progress - 0.78) / 0.22)
+      isExiting && activeExitAnim!.progress > 0.86
+        ? Math.max(0, 1 - (activeExitAnim!.progress - 0.86) / 0.14)
         : 1;
 
     // Orient head tip offset along the instantaneous curve tangent (critical for reflected bends!)
@@ -299,11 +413,34 @@ export const GameBoard: React.FC<GameBoardProps> = ({
       y: tipSample.y + Math.sin(tipAngleRad) * (cellSize * 0.14),
     };
 
+    // Subtle movement trail dots trailing behind the tail of an exiting arrow
+    const trailDots =
+      isExiting && travel > 4
+        ? [8, 17, 26, 35]
+            .map((lag, idx) => {
+              const sampleDist = travel - lag;
+              if (sampleDist <= 0) return null;
+              const pt = samplePolylineAtDistance(
+                geom.extendedPoints,
+                sampleDist
+              );
+              return {
+                idx,
+                x: pt.x,
+                y: pt.y,
+                r: Math.max(1.5, strokeWidth * 0.42 - idx * 0.55),
+                op: Math.max(0.15, (0.65 - idx * 0.15) * opacity),
+              };
+            })
+            .filter((d): d is NonNullable<typeof d> => d !== null)
+        : [];
+
     return (
       <g
         key={arrow.id}
         data-arrow-id={arrow.id}
         data-key-arrow={isKeyArrow ? 'true' : 'false'}
+        data-exiting={isExiting ? 'true' : 'false'}
         role="button"
         tabIndex={isRemaining && !isBusy ? 0 : -1}
         aria-label={
@@ -344,7 +481,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
         />
 
         {/* Soft highlight halo when hinted or hovered */}
-        {(isHinted || (isHovered && !isBusy)) && (
+        {(isHinted || (isHovered && !isBusy)) && !isExiting && (
           <path
             d={geom.d}
             fill="none"
@@ -358,6 +495,22 @@ export const GameBoard: React.FC<GameBoardProps> = ({
             strokeLinejoin="round"
             className={isHinted ? 'animate-pulse-soft' : ''}
           />
+        )}
+
+        {/* Movement trail particles while travelling along route */}
+        {trailDots.length > 0 && (
+          <g pointerEvents="none" data-testid="arrow-motion-trail">
+            {trailDots.map((dot) => (
+              <circle
+                key={dot.idx}
+                cx={dot.x}
+                cy={dot.y}
+                r={dot.r}
+                fill={dot.idx % 2 === 0 ? '#D4A13B' : '#8C715B'}
+                opacity={dot.op}
+              />
+            ))}
+          </g>
         )}
 
         {/* Main rounded arrow shaft (glides along reflected path on exit) */}
@@ -748,6 +901,12 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
         {/* Arrows layer */}
         <g>{level.arrows.map(renderArrow)}</g>
+
+        {/* Live mirror reflection sparkle bursts */}
+        {renderMirrorBursts()}
+
+        {/* Live board-exit sparkle bursts */}
+        {renderBoardExitBursts()}
 
         {/* Internal Switch Gates layer */}
         <g>{level.gates.map(renderGate)}</g>

@@ -24,8 +24,10 @@ import {
   createGateDestroyParticles,
   GameBoard,
   type ActiveExitAnim,
+  type BoardExitBurstEffect,
   type GateDestroyAnim,
   type KeyFlightAnim,
+  type MirrorBurstEffect,
 } from './GameBoard';
 
 interface PlayablePrototypeProps {
@@ -65,6 +67,21 @@ const DropletIcon: React.FC<{ filled: boolean; popping?: boolean }> = ({
   </svg>
 );
 
+/** Smooth cruise curve: gentle acceleration, steady mid-route velocity, crisp exit. */
+function smoothCruiseEase(raw: number): number {
+  const t = Math.max(0, Math.min(1, raw));
+  if (t < 0.14) {
+    const p = t / 0.14;
+    return 0.08 * p * p;
+  }
+  if (t > 0.88) {
+    const p = (t - 0.88) / 0.12;
+    return 0.9 + 0.1 * (1 - (1 - p) * (1 - p));
+  }
+  const mid = (t - 0.14) / 0.74;
+  return 0.08 + mid * 0.82;
+}
+
 export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
   mode,
   activeLevelId,
@@ -95,6 +112,10 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
     string | null
   >(null);
   const [activeMirrorHitIds, setActiveMirrorHitIds] = useState<string[]>([]);
+  const [mirrorBursts, setMirrorBursts] = useState<MirrorBurstEffect[]>([]);
+  const [boardExitBursts, setBoardExitBursts] = useState<
+    BoardExitBurstEffect[]
+  >([]);
   const [feedbackText, setFeedbackText] = useState<string | null>(null);
   const [poppingDropletIdx, setPoppingDropletIdx] = useState<number | null>(
     null
@@ -111,14 +132,19 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
     useState<GateDestroyAnim | null>(null);
   const [isBusy, setIsBusy] = useState<boolean>(false);
 
-  const rafRef = useRef<number | null>(null);
+  const primaryRafRef = useRef<number | null>(null);
+  const effectRafsRef = useRef<Set<number>>(new Set());
   const timeoutsRef = useRef<number[]>([]);
 
   const clearScheduled = useCallback(() => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
+    if (primaryRafRef.current !== null) {
+      cancelAnimationFrame(primaryRafRef.current);
+      primaryRafRef.current = null;
     }
+    for (const eid of effectRafsRef.current) {
+      cancelAnimationFrame(eid);
+    }
+    effectRafsRef.current.clear();
     for (const tid of timeoutsRef.current) {
       window.clearTimeout(tid);
     }
@@ -137,6 +163,8 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
       setBlockingGatePulseId(null);
       setBlockingArrowPulseId(null);
       setActiveMirrorHitIds([]);
+      setMirrorBursts([]);
+      setBoardExitBursts([]);
       setPoppingDropletIdx(null);
       setFeedbackText(null);
       setGameState(createInitialGameState(targetLevel));
@@ -144,7 +172,6 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
     [clearScheduled]
   );
 
-  // Isolate and reset board whenever mode or activeLevelId changes
   useEffect(() => {
     setShowLevelPicker(false);
     resetBoardForLevel(level);
@@ -170,10 +197,7 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
       onFrame: (progress: number) => void,
       onDone: () => void
     ) => {
-      const reducedMotion = window.matchMedia(
-        '(prefers-reduced-motion: reduce)'
-      ).matches;
-      if (reducedMotion || durationMs <= 0) {
+      if (durationMs <= 0) {
         onFrame(1);
         onDone();
         return;
@@ -184,13 +208,83 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
         const raw = Math.min(1, elapsed / durationMs);
         onFrame(raw);
         if (raw < 1) {
-          rafRef.current = requestAnimationFrame(tick);
+          primaryRafRef.current = requestAnimationFrame(tick);
         } else {
-          rafRef.current = null;
+          primaryRafRef.current = null;
           onDone();
         }
       };
-      rafRef.current = requestAnimationFrame(tick);
+      primaryRafRef.current = requestAnimationFrame(tick);
+    },
+    []
+  );
+
+  const spawnMirrorBurst = useCallback(
+    (mirrorId: string, x: number, y: number) => {
+      const burstId = `${mirrorId}-${performance.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 6)}`;
+      const durationMs = 360;
+      const start = performance.now();
+
+      setActiveMirrorHitIds((prev) =>
+        prev.includes(mirrorId) ? prev : [...prev, mirrorId]
+      );
+      setMirrorBursts((prev) => [
+        ...prev,
+        { id: burstId, mirrorId, x, y, progress: 0 },
+      ]);
+
+      let rafId = 0;
+      const step = (now: number) => {
+        const p = Math.min(1, (now - start) / durationMs);
+        if (p < 1) {
+          setMirrorBursts((prev) =>
+            prev.map((b) => (b.id === burstId ? { ...b, progress: p } : b))
+          );
+          rafId = requestAnimationFrame(step);
+          effectRafsRef.current.add(rafId);
+        } else {
+          effectRafsRef.current.delete(rafId);
+          setMirrorBursts((prev) => prev.filter((b) => b.id !== burstId));
+          setActiveMirrorHitIds((prev) => prev.filter((id) => id !== mirrorId));
+        }
+      };
+      rafId = requestAnimationFrame(step);
+      effectRafsRef.current.add(rafId);
+    },
+    []
+  );
+
+  const spawnBoardExitBurst = useCallback(
+    (x: number, y: number, angleDeg: number) => {
+      const burstId = `exit-${performance.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 6)}`;
+      const durationMs = 300;
+      const start = performance.now();
+
+      setBoardExitBursts((prev) => [
+        ...prev,
+        { id: burstId, x, y, angleDeg, progress: 0 },
+      ]);
+
+      let rafId = 0;
+      const step = (now: number) => {
+        const p = Math.min(1, (now - start) / durationMs);
+        if (p < 1) {
+          setBoardExitBursts((prev) =>
+            prev.map((b) => (b.id === burstId ? { ...b, progress: p } : b))
+          );
+          rafId = requestAnimationFrame(step);
+          effectRafsRef.current.add(rafId);
+        } else {
+          effectRafsRef.current.delete(rafId);
+          setBoardExitBursts((prev) => prev.filter((b) => b.id !== burstId));
+        }
+      };
+      rafId = requestAnimationFrame(step);
+      effectRafsRef.current.add(rafId);
     },
     []
   );
@@ -268,20 +362,18 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
         setBlockingGatePulseId(null);
         setBlockingArrowPulseId(null);
         setPoppingDropletIdx(null);
-      }, 420);
+      }, 440);
       timeoutsRef.current.push(tid);
       return;
     }
 
-    // Valid move! Lock interactions during exit (& optional reflection / key-gate sequence)
+    // Valid move! Lock interactions until full exit & effects animation completes
     setIsBusy(true);
     setFeedbackText(
       evaluation.reflections && evaluation.reflections.length > 0
-        ? `Reflected ${
-            evaluation.reflections.length === 1
-              ? 'once'
-              : `${evaluation.reflections.length} times`
-          }—lane clear!`
+        ? `Tracing ${evaluation.reflections.length} ${
+            evaluation.reflections.length === 1 ? 'reflection' : 'reflections'
+          }…`
         : null
     );
     soundEngine.playSlide();
@@ -297,11 +389,15 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
       level.mirrors
     );
     const travelDistance = geom.exitTravelDistance;
+    // Consistent, comfortable speed proportional to path length in grid cells
+    const cellsTraversed = travelDistance / cellSize;
     const exitDurationMs = Math.min(
-      620,
-      Math.max(240, Math.round(travelDistance * 0.95))
+      1350,
+      Math.max(480, Math.round(cellsTraversed * 105))
     );
-    const triggeredMirrors = new Set<string>();
+
+    let nextMirrorIdx = 0;
+    let firedExitBurst = false;
 
     const finishMove = (finalState: GameState) => {
       setGameState(finalState);
@@ -310,6 +406,20 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
       setGateDestroyAnim(null);
       setActiveMirrorHitIds([]);
       setIsBusy(false);
+
+      if (
+        evaluation.reflections &&
+        evaluation.reflections.length > 0 &&
+        finalState.status === 'playing'
+      ) {
+        setFeedbackText(
+          `Reflected ${
+            evaluation.reflections.length === 1
+              ? 'once'
+              : `${evaluation.reflections.length} times`
+          }—lane clear!`
+        );
+      }
 
       if (finalState.status === 'won') {
         soundEngine.playVictory();
@@ -322,32 +432,36 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
       }
     };
 
-    // 1. Animate arrow sliding smoothly along its path & any 90° mirror reflections
+    // 1. Frame-based animation along the complete rounded & reflected route
     animatePhase(
       exitDurationMs,
       (raw) => {
-        const eased = 1 - Math.pow(1 - raw, 2.2);
+        const eased = smoothCruiseEase(raw);
         const travel = eased * travelDistance;
         const tipDist = geom.bodyLength + travel;
 
-        // Trigger mirror flash & chime right as arrowhead passes each mirror
-        for (const marker of geom.mirrorMarkers) {
-          if (
-            tipDist >= marker.distanceFromStart &&
-            !triggeredMirrors.has(marker.mirrorId)
-          ) {
-            triggeredMirrors.add(marker.mirrorId);
-            soundEngine.playMirrorReflect();
-            setActiveMirrorHitIds((prev) =>
-              prev.includes(marker.mirrorId) ? prev : [...prev, marker.mirrorId]
-            );
-            const clearMirrorTid = window.setTimeout(() => {
-              setActiveMirrorHitIds((prev) =>
-                prev.filter((id) => id !== marker.mirrorId)
-              );
-            }, 280);
-            timeoutsRef.current.push(clearMirrorTid);
-          }
+        // Sequentially trigger mirror flash + sparkle bursts right as the arrowhead contacts each mirror
+        while (
+          nextMirrorIdx < geom.mirrorMarkers.length &&
+          tipDist >= geom.mirrorMarkers[nextMirrorIdx].distanceFromStart
+        ) {
+          const marker = geom.mirrorMarkers[nextMirrorIdx];
+          soundEngine.playMirrorReflect();
+          spawnMirrorBurst(marker.mirrorId, marker.point.x, marker.point.y);
+          nextMirrorIdx++;
+        }
+
+        // Trigger board-exit sparkle ripple right when the arrow exits the grid boundary
+        if (!firedExitBurst && tipDist >= geom.boardExitDistance) {
+          firedExitBurst = true;
+          const exitDir = evaluation.exitDirection ?? { dx: 1, dy: 0 };
+          const exitAngleDeg =
+            (Math.atan2(exitDir.dy, exitDir.dx) * 180) / Math.PI;
+          spawnBoardExitBurst(
+            geom.boardExitPoint.x,
+            geom.boardExitPoint.y,
+            exitAngleDeg
+          );
         }
 
         setActiveExitAnim({
@@ -472,6 +586,7 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
     <div
       data-testid="playable-prototype-frame"
       data-mode={mode}
+      data-animating={isBusy ? 'true' : 'false'}
       className="relative w-full max-w-[390px] mx-auto rounded-[34px] bg-[#F4EBDC] border-[6px] border-[#E7DAC5] shadow-[0_24px_60px_rgba(74,51,37,0.14)] overflow-hidden flex flex-col min-h-[570px]"
     >
       {/* Top Game Navigation */}
@@ -531,7 +646,8 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
               feedbackText?.includes('-1 life')
                 ? 'text-[#B84738]'
                 : feedbackText?.includes('unlocked') ||
-                  feedbackText?.includes('Reflected')
+                  feedbackText?.includes('Reflected') ||
+                  feedbackText?.includes('Tracing')
                 ? 'text-[#9B6B16]'
                 : 'text-[#8C715B]'
             }`}
@@ -562,6 +678,8 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
           blockingGatePulseId={blockingGatePulseId}
           blockingArrowPulseId={blockingArrowPulseId}
           activeMirrorHitIds={activeMirrorHitIds}
+          mirrorBursts={mirrorBursts}
+          boardExitBursts={boardExitBursts}
           activeExitAnim={activeExitAnim}
           keyFlightAnim={keyFlightAnim}
           gateDestroyAnim={gateDestroyAnim}

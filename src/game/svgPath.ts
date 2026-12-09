@@ -10,6 +10,7 @@ export interface MirrorArcMarker {
   mirrorId: string;
   cell: GridPoint;
   distanceFromStart: number;
+  point: Point2D;
 }
 
 export interface SampledPath {
@@ -17,6 +18,10 @@ export interface SampledPath {
   bodyLength: number;
   extendedD: string;
   totalExtendedLength: number;
+  /** Arc distance from start where the arrow head crosses the outer board edge. */
+  boardExitDistance: number;
+  /** Exact SVG coordinates where the arrow leaves the outer board edge. */
+  boardExitPoint: Point2D;
   /** Exact travel offset needed for the entire arrow tail to clear the board edge. */
   exitTravelDistance: number;
   points: Point2D[];
@@ -96,6 +101,22 @@ export function buildArrowGeometry(
       ? reflectionSvgPoints[reflectionSvgPoints.length - 1]
       : lastCenter;
 
+  // Exact point on the outer grid border where the arrow exits
+  const boardExitPoint: Point2D = {
+    x:
+      exitDir.dx === 1
+        ? padding + cols * cellSize
+        : exitDir.dx === -1
+        ? padding
+        : lastTurnOrHead.x,
+    y:
+      exitDir.dy === 1
+        ? padding + rows * cellSize
+        : exitDir.dy === -1
+        ? padding
+        : lastTurnOrHead.y,
+  };
+
   // Distance from last turn/head to outer board edge along exitDir
   const exitMarginPx = cellSize * 1.45;
   let distToEdge = exitMarginPx;
@@ -116,7 +137,6 @@ export function buildArrowGeometry(
     y: lastTurnOrHead.y + exitDir.dy * runwayDist,
   };
 
-  // Deduplicate adjacent identical points (can occur if farEnd coincides with turn point, shouldn't)
   const extendedCenters: Point2D[] = [
     ...centers.slice(0, -1),
     lastCenter,
@@ -125,40 +145,55 @@ export function buildArrowGeometry(
   ];
   const ext = buildRoundedPolyline(extendedCenters, cornerRadius);
 
-  // Measure arc distance along extendedCenters where each mirror center lies
+  // Measure arc distance monotonically along extendedPoints where each mirror center lies
+  let minArcSearch = totalLength;
   const mirrorMarkers: MirrorArcMarker[] = routeCheck.reflections.map(
     (ref, idx) => {
       const mPt = reflectionSvgPoints[idx];
+      const dStart = findClosestArcDistance(
+        ext.densePoints,
+        mPt,
+        minArcSearch
+      );
+      minArcSearch = dStart + cellSize * 0.25;
       return {
         mirrorId: ref.mirrorId,
         cell: ref.cell,
-        distanceFromStart: findClosestArcDistance(ext.densePoints, mPt),
+        distanceFromStart: dStart,
+        point: mPt,
       };
     }
   );
 
-  // Distance required so tail reaches beyond board boundary
+  const boardExitDistance = findClosestArcDistance(
+    ext.densePoints,
+    boardExitPoint,
+    minArcSearch
+  );
+
+  // Distance required so the tail clears beyond the board boundary
   const tailClearPoint: Point2D = {
     x:
       exitDir.dx === 1
-        ? padding + cols * cellSize + cellSize * 0.7
+        ? padding + cols * cellSize + cellSize * 0.75
         : exitDir.dx === -1
-        ? padding - cellSize * 0.7
+        ? padding - cellSize * 0.75
         : lastTurnOrHead.x,
     y:
       exitDir.dy === 1
-        ? padding + rows * cellSize + cellSize * 0.7
+        ? padding + rows * cellSize + cellSize * 0.75
         : exitDir.dy === -1
-        ? padding - cellSize * 0.7
+        ? padding - cellSize * 0.75
         : lastTurnOrHead.y,
   };
   const edgeExitDistance = findClosestArcDistance(
     ext.densePoints,
-    tailClearPoint
+    tailClearPoint,
+    minArcSearch
   );
   const exitTravelDistance = Math.max(
     cellSize * 2.4,
-    edgeExitDistance + totalLength * 0.15
+    edgeExitDistance + totalLength * 0.22
   );
 
   const headAngleDeg = (Math.atan2(dir.dy, dir.dx) * 180) / Math.PI;
@@ -168,6 +203,8 @@ export function buildArrowGeometry(
     bodyLength: totalLength,
     extendedD: ext.d,
     totalExtendedLength: ext.totalLength,
+    boardExitDistance,
+    boardExitPoint,
     exitTravelDistance,
     points: densePoints,
     extendedPoints: ext.densePoints,
@@ -178,22 +215,42 @@ export function buildArrowGeometry(
 
 function findClosestArcDistance(
   densePoints: Point2D[],
-  target: Point2D
+  target: Point2D,
+  minWalked = 0
 ): number {
   if (densePoints.length === 0) return 0;
+  if (densePoints.length === 1) return 0;
+
   let walked = 0;
   let bestDistToTarget = Infinity;
-  let bestWalked = 0;
+  let bestWalked = minWalked;
 
-  for (let i = 0; i < densePoints.length; i++) {
-    if (i > 0) {
-      walked += dist(densePoints[i - 1], densePoints[i]);
+  for (let i = 0; i < densePoints.length - 1; i++) {
+    const a = densePoints[i];
+    const b = densePoints[i + 1];
+    const abX = b.x - a.x;
+    const abY = b.y - a.y;
+    const segLenSq = abX * abX + abY * abY;
+    const segLen = Math.sqrt(segLenSq);
+
+    if (segLen < 1e-6) continue;
+
+    // Only consider points on [a, b] at arc distance >= minWalked
+    const minT = Math.max(0, Math.min(1, (minWalked - walked) / segLen));
+    if (walked + segLen + 1e-3 >= minWalked) {
+      const rawT =
+        ((target.x - a.x) * abX + (target.y - a.y) * abY) / segLenSq;
+      const t = Math.max(minT, Math.min(1, rawT));
+      const projX = a.x + abX * t;
+      const projY = a.y + abY * t;
+      const d = Math.hypot(target.x - projX, target.y - projY);
+      if (d < bestDistToTarget) {
+        bestDistToTarget = d;
+        bestWalked = walked + segLen * t;
+      }
     }
-    const d = dist(densePoints[i], target);
-    if (d < bestDistToTarget) {
-      bestDistToTarget = d;
-      bestWalked = walked;
-    }
+
+    walked += segLen;
   }
   return bestWalked;
 }
@@ -255,8 +312,8 @@ function buildRoundedPolyline(
     );
 
     let prevQ = entry;
-    for (let s = 1; s <= 6; s++) {
-      const t = s / 6;
+    for (let s = 1; s <= 10; s++) {
+      const t = s / 10;
       const omt = 1 - t;
       const qPt: Point2D = {
         x: omt * omt * entry.x + 2 * omt * t * pCurr.x + t * t * exit.x,

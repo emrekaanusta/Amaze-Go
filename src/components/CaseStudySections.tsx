@@ -1080,9 +1080,9 @@ export const MirrorParticleSandbox: React.FC = () => {
             ))
           )}
 
-          {/* Dotted path preview */}
+          {/* Dotted path preview: RIGHT -> '/' -> UP -> '\' -> LEFT */}
           <path
-            d="M 91 108 L 166 108 Q 181 108 181 93 L 181 47 Q 181 32 196 32 L 316 32"
+            d="M 91 108 L 166 108 Q 181 108 181 93 L 181 47 Q 181 32 166 32 L 46 32"
             fill="none"
             stroke="rgba(212, 161, 59, 0.35)"
             strokeWidth={2}
@@ -1092,7 +1092,7 @@ export const MirrorParticleSandbox: React.FC = () => {
           {/* Sliding arrow along reflected path */}
           <g transform={`translate(${shakeOffset.toFixed(1)}, 0)`}>
             <path
-              d="M 46 108 L 166 108 Q 181 108 181 93 L 181 47 Q 181 32 196 32 L 340 32"
+              d="M 46 108 L 166 108 Q 181 108 181 93 L 181 47 Q 181 32 166 32 L 22 32"
               fill="none"
               stroke={fxPhase === 'blocked' ? '#C95B4B' : '#6B4F3B'}
               strokeWidth={6}
@@ -1101,7 +1101,7 @@ export const MirrorParticleSandbox: React.FC = () => {
               strokeDasharray="52 500"
               strokeDashoffset={
                 fxPhase === 'single' || fxPhase === 'double'
-                  ? -(progress * (fxPhase === 'double' ? 285 : 190))
+                  ? -(progress * (fxPhase === 'double' ? 375 : 210))
                   : 0
               }
             />

@@ -10,10 +10,16 @@ import {
   validateLevelStructure,
 } from './engine';
 import { MIRROR_LEVELS, SWITCH_GATE_LEVELS } from './levels';
-import { buildArrowGeometry } from './svgPath';
+import { buildArrowGeometry, samplePolylineAtDistance } from './svgPath';
 import type { LevelDef } from './types';
 
 const ALL_LEVELS = [...SWITCH_GATE_LEVELS, ...MIRROR_LEVELS];
+
+function normalizeAngleDeg(deg: number): number {
+  let a = ((deg % 360) + 360) % 360;
+  if (a > 180) a -= 360;
+  return a;
+}
 
 test('all Switch Gate and Mirror levels pass structural validation with zero overlaps', () => {
   for (const level of ALL_LEVELS) {
@@ -56,7 +62,6 @@ test('Switch Gate behaves purely as passage barrier (never redirects arrows)', (
 
   state = keyTap.nextState;
 
-  // Previously blocked arrow exits straight upward without redirection
   const unblockedTap = evaluateTap(state, level1, 'l1-b');
   assert.equal(unblockedTap.valid, true);
   assert.deepEqual(unblockedTap.exitDirection, { dx: 0, dy: -1 });
@@ -97,8 +102,8 @@ test('Switch Gate Level 2 & 3 preserve gating and dependency order', () => {
   assert.equal(keyCheck3.reason, 'blocked_by_arrow');
 });
 
-test('Mirror reflectDirection covers all 4 cardinal directions for "/" and "\\"', () => {
-  // Forward slash '/'
+test('Mirror reflectDirection covers all 8 direction & orientation combinations', () => {
+  // Forward-slash '/'
   assert.deepEqual(reflectDirection('/', { dx: 1, dy: 0 }), { dx: 0, dy: -1 }); // Right -> Up
   assert.deepEqual(reflectDirection('/', { dx: -1, dy: 0 }), { dx: 0, dy: 1 }); // Left -> Down
   assert.deepEqual(reflectDirection('/', { dx: 0, dy: 1 }), { dx: -1, dy: 0 }); // Down -> Left
@@ -111,11 +116,133 @@ test('Mirror reflectDirection covers all 4 cardinal directions for "/" and "\\"'
   assert.deepEqual(reflectDirection('\\', { dx: 0, dy: -1 }), { dx: -1, dy: 0 }); // Up -> Left
 });
 
+test('Exact consecutive sequence: RIGHT -> "/" -> UP -> "\\" -> LEFT (engine + SVG tangent angles)', () => {
+  const level: LevelDef = {
+    id: 90,
+    mode: 'mirror',
+    numberLabel: 'Seq',
+    title: 'Right Slash Up Backslash Left',
+    subtitle: '',
+    objective: '',
+    difficultyTag: 'Test',
+    cols: 7,
+    rows: 7,
+    maxLives: 3,
+    gates: [],
+    mirrors: [
+      { id: 'm-slash', x: 4, y: 4, orientation: '/' },
+      { id: 'm-backslash', x: 4, y: 1, orientation: '\\' },
+    ],
+    arrows: [
+      {
+        id: 'seq-arrow',
+        cells: [
+          { x: 1, y: 4 },
+          { x: 2, y: 4 },
+        ],
+      },
+    ],
+  };
+
+  const state = createInitialGameState(level);
+  const res = evaluateTap(state, level, 'seq-arrow');
+  assert.equal(res.valid, true);
+  assert.equal(res.reflections?.length, 2);
+  assert.deepEqual(res.reflections?.[0].incoming, { dx: 1, dy: 0 });
+  assert.deepEqual(res.reflections?.[0].outgoing, { dx: 0, dy: -1 });
+  assert.deepEqual(res.reflections?.[1].incoming, { dx: 0, dy: -1 });
+  assert.deepEqual(res.reflections?.[1].outgoing, { dx: -1, dy: 0 });
+  assert.deepEqual(res.exitDirection, { dx: -1, dy: 0 });
+  assert.equal(res.exitPoint?.x, -0.65);
+  assert.equal(res.exitPoint?.y, 1);
+
+  // Verify animated SVG path matches direction & arrowhead orientation on every leg
+  const cellSize = 44;
+  const padding = 32;
+  const geom = buildArrowGeometry(
+    level.arrows[0],
+    level.cols,
+    level.rows,
+    cellSize,
+    padding,
+    level.mirrors
+  );
+  assert.equal(geom.mirrorMarkers.length, 2);
+  const d1 = geom.mirrorMarkers[0].distanceFromStart;
+  const d2 = geom.mirrorMarkers[1].distanceFromStart;
+  assert.ok(d1 < d2 && d2 < geom.boardExitDistance);
+
+  // Before mirror 1: moving RIGHT (0 deg)
+  const preM1 = samplePolylineAtDistance(geom.extendedPoints, d1 - cellSize * 0.5);
+  assert.ok(Math.abs(normalizeAngleDeg(preM1.angleDeg) - 0) < 1);
+
+  // Between mirror 1 and mirror 2: moving UP (-90 deg)
+  const midM1M2 = samplePolylineAtDistance(geom.extendedPoints, (d1 + d2) / 2);
+  assert.ok(Math.abs(normalizeAngleDeg(midM1M2.angleDeg) - -90) < 1);
+
+  // After mirror 2: moving LEFT (180 or -180 deg, NOT 0 deg / RIGHT)
+  const postM2 = samplePolylineAtDistance(
+    geom.extendedPoints,
+    d2 + cellSize * 1.0
+  );
+  assert.ok(Math.abs(Math.abs(normalizeAngleDeg(postM2.angleDeg)) - 180) < 1);
+});
+
+test('Adjacent consecutive mirrors (1 cell apart): RIGHT -> "/" -> UP -> "\\" -> LEFT', () => {
+  const level: LevelDef = {
+    id: 91,
+    mode: 'mirror',
+    numberLabel: 'Adj',
+    title: 'Adjacent Mirrors',
+    subtitle: '',
+    objective: '',
+    difficultyTag: 'Test',
+    cols: 6,
+    rows: 6,
+    maxLives: 3,
+    gates: [],
+    mirrors: [
+      { id: 'adj-1', x: 3, y: 3, orientation: '/' },
+      { id: 'adj-2', x: 3, y: 2, orientation: '\\' },
+    ],
+    arrows: [
+      {
+        id: 'adj-arrow',
+        cells: [
+          { x: 1, y: 3 },
+          { x: 2, y: 3 },
+        ],
+      },
+    ],
+  };
+
+  const res = evaluateTap(createInitialGameState(level), level, 'adj-arrow');
+  assert.equal(res.valid, true);
+  assert.deepEqual(
+    res.reflections?.map((r) => r.mirrorId),
+    ['adj-1', 'adj-2']
+  );
+  assert.deepEqual(res.exitDirection, { dx: -1, dy: 0 });
+
+  const geom = buildArrowGeometry(level.arrows[0], 6, 6, 56, 40, level.mirrors);
+  assert.equal(geom.mirrorMarkers.length, 2);
+  assert.ok(
+    geom.mirrorMarkers[0].distanceFromStart <
+      geom.mirrorMarkers[1].distanceFromStart
+  );
+  const exitSample = samplePolylineAtDistance(
+    geom.extendedPoints,
+    geom.boardExitDistance
+  );
+  assert.ok(
+    Math.abs(Math.abs(normalizeAngleDeg(exitSample.angleDeg)) - 180) < 1
+  );
+});
+
 test('Mirror Level 1: "/" turns rightward arrow upward and catches reflected blockers', () => {
   const m1 = MIRROR_LEVELS[0];
   let state = createInitialGameState(m1);
 
-  // m1-a1 moves right into '/' at (4,3) and exits upward out the top edge
   const res1 = evaluateTap(state, m1, 'm1-a1');
   assert.equal(res1.valid, true);
   assert.equal(res1.reflections?.length, 1);
@@ -123,7 +250,6 @@ test('Mirror Level 1: "/" turns rightward arrow upward and catches reflected blo
   assert.deepEqual(res1.exitDirection, { dx: 0, dy: -1 });
   state = res1.nextState;
 
-  // m1-a2 moves up into '/' and turns right into m1-a3 -> blocked!
   const blockedReflected = evaluateTap(state, m1, 'm1-a2');
   assert.equal(blockedReflected.valid, false);
   assert.equal(blockedReflected.reason, 'blocked_by_arrow');
@@ -136,12 +262,10 @@ test('Mirror Level 3: multi-mirror hero arrow reflects through 3 mirrors in sequ
   const hero = m3.arrows.find((a) => a.id === 'm3-hero')!;
   const initial = createInitialGameState(m3);
 
-  // Blocked initially along its multi-mirror chain
   const blocked = inspectArrowPath(hero, m3, initial.remainingArrowIds, []);
   assert.equal(blocked.clear, false);
   assert.equal(blocked.reason, 'blocked_by_arrow');
 
-  // Once only m3-hero remains, it reflects through m3-mir1 -> m3-mir2 -> m3-mir3 and exits UP
   const clearChain = inspectArrowPath(hero, m3, ['m3-hero'], []);
   assert.equal(clearChain.clear, true);
   assert.deepEqual(
@@ -150,15 +274,20 @@ test('Mirror Level 3: multi-mirror hero arrow reflects through 3 mirrors in sequ
   );
   assert.deepEqual(clearChain.exitDirection, { dx: 0, dy: -1 });
 
-  // Verify SVG path geometry matches the exact 3 reflection markers
   const geom = buildArrowGeometry(hero, m3.cols, m3.rows, 36, 26, m3.mirrors);
   assert.equal(geom.mirrorMarkers.length, 3);
   assert.ok(
     geom.mirrorMarkers[0].distanceFromStart <
       geom.mirrorMarkers[1].distanceFromStart &&
       geom.mirrorMarkers[1].distanceFromStart <
-        geom.mirrorMarkers[2].distanceFromStart
+        geom.mirrorMarkers[2].distanceFromStart &&
+      geom.mirrorMarkers[2].distanceFromStart < geom.boardExitDistance
   );
+  const finalTip = samplePolylineAtDistance(
+    geom.extendedPoints,
+    geom.boardExitDistance
+  );
+  assert.ok(Math.abs(normalizeAngleDeg(finalTip.angleDeg) - -90) < 1);
 });
 
 test('Cyclic mirror loop is detected safely as invalid move without hanging', () => {
@@ -174,7 +303,6 @@ test('Cyclic mirror loop is detected safely as invalid move without hanging', ()
     rows: 6,
     maxLives: 3,
     gates: [],
-    // 4-corner rectangle cycle: (4,1)\ -> (4,4)/ -> (1,4)\ -> (1,1)/ -> back to (4,1)\
     mirrors: [
       { id: 'c1', x: 4, y: 1, orientation: '\\' },
       { id: 'c2', x: 4, y: 4, orientation: '/' },
