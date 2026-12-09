@@ -1,0 +1,6 @@
+{
+  "name": "Amaze GO! — Switch Gate Case Study",
+  "description": "Interactive game design case study and playable prototype for Switch Gate, a new dependency obstacle concept for Amaze GO!.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
