@@ -4,9 +4,10 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({command, isPreview}) => {
+  const isProd = command === 'build' || Boolean(isPreview);
   return {
-    base: process.env.VITE_BASE_PATH || './',
+    base: process.env.VITE_BASE_PATH || (isProd ? '/Amaze-Go/' : '/'),
     plugins: [
       react(),
       tailwindcss(),
