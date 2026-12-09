@@ -1,9 +1,15 @@
-import type { ArrowDef, GridPoint } from './types';
-import { getArrowDirection } from './engine';
+import type { ArrowDef, Direction, GridPoint, MirrorDef } from './types';
+import { getArrowDirection, inspectArrowPath } from './engine';
 
 export interface Point2D {
   x: number;
   y: number;
+}
+
+export interface MirrorArcMarker {
+  mirrorId: string;
+  cell: GridPoint;
+  distanceFromStart: number;
 }
 
 export interface SampledPath {
@@ -11,9 +17,12 @@ export interface SampledPath {
   bodyLength: number;
   extendedD: string;
   totalExtendedLength: number;
+  /** Exact travel offset needed for the entire arrow tail to clear the board edge. */
+  exitTravelDistance: number;
   points: Point2D[];
   extendedPoints: Point2D[];
   headAngleDeg: number;
+  mirrorMarkers: MirrorArcMarker[];
 }
 
 function dist(a: Point2D, b: Point2D): number {
@@ -21,16 +30,17 @@ function dist(a: Point2D, b: Point2D): number {
 }
 
 /**
- * Converts grid cells to center coordinates in SVG viewBox space,
- * and constructs smooth rounded 90-degree path data plus an extended
- * exit runway so exiting arrows glide smoothly along their actual corners.
+ * Converts grid cells to SVG center coordinates and constructs smooth rounded
+ * 90-degree path data plus an extended exit runway that follows any Mirror
+ * reflections in 1:1 geometric agreement with the collision engine.
  */
 export function buildArrowGeometry(
   arrow: ArrowDef,
   cols: number,
   rows: number,
   cellSize: number,
-  padding: number
+  padding: number,
+  mirrors: MirrorDef[] = []
 ): SampledPath {
   const cornerRadius = cellSize * 0.34;
   const dir = getArrowDirection(arrow);
@@ -40,7 +50,6 @@ export function buildArrowGeometry(
     y: padding + (c.y + 0.5) * cellSize,
   }));
 
-  // Slightly shorten the final tip point so the arrowhead sits crisply on cell center
   const headTipInset = cellSize * 0.14;
   const shaftEnd: Point2D = {
     x: centers[centers.length - 1].x - dir.dx * headTipInset,
@@ -53,17 +62,104 @@ export function buildArrowGeometry(
     cornerRadius
   );
 
-  // Extended runway beyond the board edge
+  // Compute exact reflection waypoints along the clear mirror route (ignoring temporary arrow blockers)
+  const routeCheck = inspectArrowPath(
+    arrow,
+    {
+      id: 0,
+      mode: mirrors.length > 0 ? 'mirror' : 'switch_gate',
+      numberLabel: '',
+      title: '',
+      subtitle: '',
+      objective: '',
+      difficultyTag: '',
+      cols,
+      rows,
+      maxLives: 3,
+      arrows: [arrow],
+      gates: [],
+      mirrors,
+    },
+    [arrow.id],
+    []
+  );
+
   const lastCenter = centers[centers.length - 1];
-  const boardEdgeDist =
-    Math.max(cols, rows) * cellSize + totalLength + cellSize * 2.2;
+  const reflectionSvgPoints: Point2D[] = routeCheck.reflections.map((r) => ({
+    x: padding + (r.cell.x + 0.5) * cellSize,
+    y: padding + (r.cell.y + 0.5) * cellSize,
+  }));
+
+  const exitDir: Direction = routeCheck.clear ? routeCheck.exitDirection : dir;
+  const lastTurnOrHead =
+    reflectionSvgPoints.length > 0
+      ? reflectionSvgPoints[reflectionSvgPoints.length - 1]
+      : lastCenter;
+
+  // Distance from last turn/head to outer board edge along exitDir
+  const exitMarginPx = cellSize * 1.45;
+  let distToEdge = exitMarginPx;
+  if (exitDir.dx === 1) {
+    distToEdge = padding + cols * cellSize - lastTurnOrHead.x + exitMarginPx;
+  } else if (exitDir.dx === -1) {
+    distToEdge = lastTurnOrHead.x - padding + exitMarginPx;
+  } else if (exitDir.dy === 1) {
+    distToEdge = padding + rows * cellSize - lastTurnOrHead.y + exitMarginPx;
+  } else if (exitDir.dy === -1) {
+    distToEdge = lastTurnOrHead.y - padding + exitMarginPx;
+  }
+
+  // Add full arrow body length beyond the edge so the entire tail disappears off-board cleanly
+  const runwayDist = Math.max(cellSize * 2, distToEdge + totalLength + cellSize);
   const farEnd: Point2D = {
-    x: lastCenter.x + dir.dx * boardEdgeDist,
-    y: lastCenter.y + dir.dy * boardEdgeDist,
+    x: lastTurnOrHead.x + exitDir.dx * runwayDist,
+    y: lastTurnOrHead.y + exitDir.dy * runwayDist,
   };
 
-  const extendedCenters = [...centers.slice(0, -1), lastCenter, farEnd];
+  // Deduplicate adjacent identical points (can occur if farEnd coincides with turn point, shouldn't)
+  const extendedCenters: Point2D[] = [
+    ...centers.slice(0, -1),
+    lastCenter,
+    ...reflectionSvgPoints,
+    farEnd,
+  ];
   const ext = buildRoundedPolyline(extendedCenters, cornerRadius);
+
+  // Measure arc distance along extendedCenters where each mirror center lies
+  const mirrorMarkers: MirrorArcMarker[] = routeCheck.reflections.map(
+    (ref, idx) => {
+      const mPt = reflectionSvgPoints[idx];
+      return {
+        mirrorId: ref.mirrorId,
+        cell: ref.cell,
+        distanceFromStart: findClosestArcDistance(ext.densePoints, mPt),
+      };
+    }
+  );
+
+  // Distance required so tail reaches beyond board boundary
+  const tailClearPoint: Point2D = {
+    x:
+      exitDir.dx === 1
+        ? padding + cols * cellSize + cellSize * 0.7
+        : exitDir.dx === -1
+        ? padding - cellSize * 0.7
+        : lastTurnOrHead.x,
+    y:
+      exitDir.dy === 1
+        ? padding + rows * cellSize + cellSize * 0.7
+        : exitDir.dy === -1
+        ? padding - cellSize * 0.7
+        : lastTurnOrHead.y,
+  };
+  const edgeExitDistance = findClosestArcDistance(
+    ext.densePoints,
+    tailClearPoint
+  );
+  const exitTravelDistance = Math.max(
+    cellSize * 2.4,
+    edgeExitDistance + totalLength * 0.15
+  );
 
   const headAngleDeg = (Math.atan2(dir.dy, dir.dx) * 180) / Math.PI;
 
@@ -72,10 +168,34 @@ export function buildArrowGeometry(
     bodyLength: totalLength,
     extendedD: ext.d,
     totalExtendedLength: ext.totalLength,
+    exitTravelDistance,
     points: densePoints,
     extendedPoints: ext.densePoints,
     headAngleDeg,
+    mirrorMarkers,
   };
+}
+
+function findClosestArcDistance(
+  densePoints: Point2D[],
+  target: Point2D
+): number {
+  if (densePoints.length === 0) return 0;
+  let walked = 0;
+  let bestDistToTarget = Infinity;
+  let bestWalked = 0;
+
+  for (let i = 0; i < densePoints.length; i++) {
+    if (i > 0) {
+      walked += dist(densePoints[i - 1], densePoints[i]);
+    }
+    const d = dist(densePoints[i], target);
+    if (d < bestDistToTarget) {
+      bestDistToTarget = d;
+      bestWalked = walked;
+    }
+  }
+  return bestWalked;
 }
 
 function buildRoundedPolyline(
@@ -86,7 +206,9 @@ function buildRoundedPolyline(
     return { d: '', densePoints: pts, totalLength: 0 };
   }
 
-  const commands: string[] = [`M ${pts[0].x.toFixed(2)} ${pts[0].y.toFixed(2)}`];
+  const commands: string[] = [
+    `M ${pts[0].x.toFixed(2)} ${pts[0].y.toFixed(2)}`,
+  ];
   const dense: Point2D[] = [pts[0]];
   let totalLen = 0;
   let prevAnchor = pts[0];
@@ -98,13 +220,13 @@ function buildRoundedPolyline(
 
     const dIn = dist(pPrev, pCurr);
     const dOut = dist(pCurr, pNext);
+    if (dIn < 1e-4 || dOut < 1e-4) continue;
 
     const vInX = (pCurr.x - pPrev.x) / dIn;
     const vInY = (pCurr.y - pPrev.y) / dIn;
     const vOutX = (pNext.x - pCurr.x) / dOut;
     const vOutY = (pNext.y - pCurr.y) / dOut;
 
-    // Check if collinear (straight through)
     const cross = Math.abs(vInX * vOutY - vInY * vOutX);
     if (cross < 0.01) {
       commands.push(`L ${pCurr.x.toFixed(2)} ${pCurr.y.toFixed(2)}`);
@@ -132,7 +254,6 @@ function buildRoundedPolyline(
       `Q ${pCurr.x.toFixed(2)} ${pCurr.y.toFixed(2)} ${exit.x.toFixed(2)} ${exit.y.toFixed(2)}`
     );
 
-    // Sample quadratic curve into 6 micro-segments for accurate length & tangent
     let prevQ = entry;
     for (let s = 1; s <= 6; s++) {
       const t = s / 6;

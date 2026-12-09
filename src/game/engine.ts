@@ -4,13 +4,17 @@ import type {
   GameState,
   GridPoint,
   LevelDef,
+  MirrorDef,
+  MirrorOrientation,
   MoveEvaluation,
+  ReflectionEvent,
   SwitchGateDef,
 } from './types';
 
 export function createInitialGameState(level: LevelDef): GameState {
   return {
     levelId: level.id,
+    mode: level.mode,
     cols: level.cols,
     rows: level.rows,
     lives: level.maxLives,
@@ -37,43 +41,116 @@ export function getArrowDirection(arrow: ArrowDef): Direction {
   return { dx, dy };
 }
 
+/**
+ * Exact 90-degree reflection math in grid space (+x right, +y down):
+ * - '/'  : Right(1,0)->Up(0,-1), Left(-1,0)->Down(0,1), Down(0,1)->Left(-1,0), Up(0,-1)->Right(1,0)
+ * - '\\' : Right(1,0)->Down(0,1), Left(-1,0)->Up(0,-1), Down(0,1)->Right(1,0), Up(0,-1)->Left(-1,0)
+ */
+export function reflectDirection(
+  orientation: MirrorOrientation,
+  dir: Direction
+): Direction {
+  if (orientation === '/') {
+    return {
+      dx: (dir.dy === 0 ? 0 : -dir.dy) as 1 | -1 | 0,
+      dy: (dir.dx === 0 ? 0 : -dir.dx) as 1 | -1 | 0,
+    };
+  }
+  return {
+    dx: dir.dy,
+    dy: dir.dx,
+  };
+}
+
 export function getExitRay(
   arrow: ArrowDef,
   cols: number,
-  rows: number
+  rows: number,
+  mirrors: MirrorDef[] = []
 ): GridPoint[] {
-  const head = arrow.cells[arrow.cells.length - 1];
-  const dir = getArrowDirection(arrow);
-  const ray: GridPoint[] = [];
-  let cx = head.x + dir.dx;
-  let cy = head.y + dir.dy;
-  while (cx >= 0 && cx < cols && cy >= 0 && cy < rows) {
-    ray.push({ x: cx, y: cy });
-    cx += dir.dx;
-    cy += dir.dy;
+  const mirrorAt = new Map<string, MirrorDef>();
+  for (const m of mirrors) {
+    mirrorAt.set(`${m.x},${m.y}`, m);
   }
+
+  const head = arrow.cells[arrow.cells.length - 1];
+  let dir = getArrowDirection(arrow);
+  const ray: GridPoint[] = [];
+  const visitedStates = new Set<string>();
+  let cur: GridPoint = { x: head.x, y: head.y };
+  const maxSteps = cols * rows * 4 + 8;
+
+  for (let step = 0; step < maxSteps; step++) {
+    const stateKey = `${cur.x},${cur.y},${dir.dx},${dir.dy}`;
+    if (visitedStates.has(stateKey)) break;
+    visitedStates.add(stateKey);
+
+    const next: GridPoint = { x: cur.x + dir.dx, y: cur.y + dir.dy };
+    if (next.x < 0 || next.x >= cols || next.y < 0 || next.y >= rows) {
+      break;
+    }
+
+    ray.push(next);
+    cur = next;
+
+    const mirror = mirrorAt.get(`${cur.x},${cur.y}`);
+    if (mirror) {
+      dir = reflectDirection(mirror.orientation, dir);
+    }
+  }
+
   return ray;
 }
 
 /**
  * Returns the outer edge exit coordinate (in grid cell space, slightly outside
- * the board boundary) where the arrow leaves the board.
+ * the board boundary) where an arrow leaves the board after any reflections.
  */
 export function getArrowExitEdgePoint(
   arrow: ArrowDef,
   cols: number,
-  rows: number
+  rows: number,
+  mirrors: MirrorDef[] = []
 ): GridPoint {
+  const mirrorAt = new Map<string, MirrorDef>();
+  for (const m of mirrors) {
+    mirrorAt.set(`${m.x},${m.y}`, m);
+  }
+
   const head = arrow.cells[arrow.cells.length - 1];
-  const dir = getArrowDirection(arrow);
-  if (dir.dx === 1) return { x: cols - 0.35, y: head.y };
-  if (dir.dx === -1) return { x: -0.65, y: head.y };
-  if (dir.dy === 1) return { x: head.x, y: rows - 0.35 };
-  return { x: head.x, y: -0.65 };
+  let dir = getArrowDirection(arrow);
+  let lastInside: GridPoint = { x: head.x, y: head.y };
+  const visitedStates = new Set<string>();
+  const maxSteps = cols * rows * 4 + 8;
+
+  for (let step = 0; step < maxSteps; step++) {
+    const stateKey = `${lastInside.x},${lastInside.y},${dir.dx},${dir.dy}`;
+    if (visitedStates.has(stateKey)) break;
+    visitedStates.add(stateKey);
+
+    const next: GridPoint = {
+      x: lastInside.x + dir.dx,
+      y: lastInside.y + dir.dy,
+    };
+    if (next.x < 0 || next.x >= cols || next.y < 0 || next.y >= rows) {
+      break;
+    }
+    lastInside = next;
+    const mirror = mirrorAt.get(`${lastInside.x},${lastInside.y}`);
+    if (mirror) {
+      dir = reflectDirection(mirror.orientation, dir);
+    }
+  }
+
+  if (dir.dx === 1) return { x: cols - 0.35, y: lastInside.y };
+  if (dir.dx === -1) return { x: -0.65, y: lastInside.y };
+  if (dir.dy === 1) return { x: lastInside.x, y: rows - 0.35 };
+  return { x: lastInside.x, y: -0.65 };
 }
 
 /**
  * Checks whether a straight step from `p1` to `p2` crosses a Switch Gate seam.
+ * Switch Gates act purely as passage barriers—never redirecting or rotating arrows.
  */
 export function doesStepCrossGate(
   p1: GridPoint,
@@ -104,8 +181,7 @@ export function doesStepCrossGate(
 }
 
 /**
- * Checks whether an arrow's exit path (from its head cell out to the board edge)
- * intersects a closed Switch Gate.
+ * Checks whether an arrow's exit path intersects any locked Switch Gate.
  */
 export function findBlockingGateForArrow(
   arrow: ArrowDef,
@@ -114,10 +190,8 @@ export function findBlockingGateForArrow(
 ): SwitchGateDef | null {
   const head = arrow.cells[arrow.cells.length - 1];
   const dir = getArrowDirection(arrow);
-  const ray = getExitRay(arrow, level.cols, level.rows);
+  const ray = getExitRay(arrow, level.cols, level.rows, level.mirrors);
 
-  // Also include one step outside the edge in case a gate were ever near the border,
-  // though Switch Gates are strictly internal.
   const fullPath: GridPoint[] = [
     head,
     ...ray,
@@ -141,29 +215,41 @@ export function findBlockingGateForArrow(
   return null;
 }
 
+export interface PathInspectionResult {
+  clear: boolean;
+  reason?: 'blocked_by_gate' | 'blocked_by_arrow' | 'cyclic_mirror_route';
+  blockingGateId?: string;
+  blockingArrowId?: string;
+  reflections: ReflectionEvent[];
+  /** Ordered grid points after the head where direction turns, terminating in the exit edge point. */
+  postHeadWaypoints: GridPoint[];
+  exitDirection: Direction;
+  exitPoint: GridPoint;
+}
+
 /**
- * Checks the earliest obstruction along an arrow's exit ray:
- * either another active arrow's body or a closed Switch Gate,
- * returning whichever is encountered first along the path!
+ * Traces an arrow's exact route (including any 90° mirror reflections) and
+ * detects the earliest obstruction: locked Switch Gate, remaining arrow body,
+ * or infinite reflection cycle.
  */
 export function inspectArrowPath(
   arrow: ArrowDef,
   level: LevelDef,
   remainingArrowIds: string[],
   lockedGateIds: string[]
-): {
-  clear: boolean;
-  reason?: 'blocked_by_gate' | 'blocked_by_arrow';
-  blockingGateId?: string;
-  blockingArrowId?: string;
-} {
+): PathInspectionResult {
   const head = arrow.cells[arrow.cells.length - 1];
-  const ray = getExitRay(arrow, level.cols, level.rows);
+  let dir = getArrowDirection(arrow);
 
   const remainingSet = new Set(remainingArrowIds);
   const lockedSet = new Set(lockedGateIds);
 
-  // Build cell -> arrowId lookup for other active arrows
+  const mirrorAt = new Map<string, MirrorDef>();
+  for (const m of level.mirrors) {
+    mirrorAt.set(`${m.x},${m.y}`, m);
+  }
+
+  // Cell -> arrowId lookup for other active arrows
   const occupiedBy = new Map<string, string>();
   for (const other of level.arrows) {
     if (other.id === arrow.id || !remainingSet.has(other.id)) continue;
@@ -172,31 +258,104 @@ export function inspectArrowPath(
     }
   }
 
-  let prev = head;
-  for (const step of ray) {
-    // 1. Check if stepping from prev -> step crosses any locked gate
+  const visitedStates = new Set<string>();
+  const reflections: ReflectionEvent[] = [];
+  const postHeadWaypoints: GridPoint[] = [];
+  let cur: GridPoint = { x: head.x, y: head.y };
+  const maxSteps = level.cols * level.rows * 4 + 8;
+
+  for (let stepIdx = 0; stepIdx < maxSteps; stepIdx++) {
+    const stateKey = `${cur.x},${cur.y},${dir.dx},${dir.dy}`;
+    if (visitedStates.has(stateKey)) {
+      return {
+        clear: false,
+        reason: 'cyclic_mirror_route',
+        reflections,
+        postHeadWaypoints,
+        exitDirection: dir,
+        exitPoint: cur,
+      };
+    }
+    visitedStates.add(stateKey);
+
+    const next: GridPoint = { x: cur.x + dir.dx, y: cur.y + dir.dy };
+    if (
+      next.x < 0 ||
+      next.x >= level.cols ||
+      next.y < 0 ||
+      next.y >= level.rows
+    ) {
+      const exitEdge: GridPoint =
+        dir.dx === 1
+          ? { x: level.cols - 0.35, y: cur.y }
+          : dir.dx === -1
+          ? { x: -0.65, y: cur.y }
+          : dir.dy === 1
+          ? { x: cur.x, y: level.rows - 0.35 }
+          : { x: cur.x, y: -0.65 };
+
+      return {
+        clear: true,
+        reflections,
+        postHeadWaypoints,
+        exitDirection: dir,
+        exitPoint: exitEdge,
+      };
+    }
+
+    // 1. Check if stepping cur -> next crosses any locked gate
     for (const gate of level.gates) {
-      if (lockedSet.has(gate.id) && doesStepCrossGate(prev, step, gate)) {
+      if (lockedSet.has(gate.id) && doesStepCrossGate(cur, next, gate)) {
         return {
           clear: false,
           reason: 'blocked_by_gate',
           blockingGateId: gate.id,
+          reflections,
+          postHeadWaypoints,
+          exitDirection: dir,
+          exitPoint: next,
         };
       }
     }
-    // 2. Check if step cell is occupied by another remaining arrow
-    const blockerId = occupiedBy.get(`${step.x},${step.y}`);
+
+    // 2. Check if next cell is occupied by another remaining arrow
+    const blockerId = occupiedBy.get(`${next.x},${next.y}`);
     if (blockerId) {
       return {
         clear: false,
         reason: 'blocked_by_arrow',
         blockingArrowId: blockerId,
+        reflections,
+        postHeadWaypoints,
+        exitDirection: dir,
+        exitPoint: next,
       };
     }
-    prev = step;
+
+    // 3. Advance & apply mirror reflection if present at `next`
+    cur = next;
+    const mirror = mirrorAt.get(`${cur.x},${cur.y}`);
+    if (mirror) {
+      const outgoing = reflectDirection(mirror.orientation, dir);
+      reflections.push({
+        mirrorId: mirror.id,
+        cell: { x: cur.x, y: cur.y },
+        incoming: dir,
+        outgoing,
+      });
+      postHeadWaypoints.push({ x: cur.x, y: cur.y });
+      dir = outgoing;
+    }
   }
 
-  return { clear: true };
+  return {
+    clear: false,
+    reason: 'cyclic_mirror_route',
+    reflections,
+    postHeadWaypoints,
+    exitDirection: dir,
+    exitPoint: cur,
+  };
 }
 
 export function evaluateTap(
@@ -231,6 +390,7 @@ export function evaluateTap(
       reason: inspection.reason,
       blockingGateId: inspection.blockingGateId,
       blockingArrowId: inspection.blockingArrowId,
+      reflections: inspection.reflections,
       nextState: {
         ...state,
         lives: nextLives,
@@ -260,7 +420,9 @@ export function evaluateTap(
   return {
     valid: true,
     unlockedGateId,
-    exitPoint: getArrowExitEdgePoint(arrow, level.cols, level.rows),
+    exitPoint: inspection.exitPoint,
+    exitDirection: inspection.exitDirection,
+    reflections: inspection.reflections,
     nextState: {
       ...state,
       remainingArrowIds: nextRemaining,
@@ -286,7 +448,6 @@ export function findHintArrowId(
   if (solution && solution.length > 0) {
     return solution[0];
   }
-  // Fallback: any currently clear arrow
   for (const id of state.remainingArrowIds) {
     const arrow = level.arrows.find((a) => a.id === id);
     if (!arrow) continue;
@@ -329,7 +490,6 @@ export function solveFromState(
       return current.path;
     }
 
-    // Prioritize Key Arrows slightly so hints feel intuitive when unlocked
     const candidates = [...current.remaining].sort((a, b) => {
       const arrowA = level.arrows.find((ar) => ar.id === a);
       const arrowB = level.arrows.find((ar) => ar.id === b);
@@ -376,18 +536,49 @@ export function solveLevel(level: LevelDef): string[] | null {
  * Validates static structural integrity of a level definition:
  * - No two arrows occupy the same cell
  * - Every arrow has >= 2 orthogonal consecutive cells inside bounds
- * - No arrow body itself crosses a Switch Gate seam
- * - Every gate is internal (not on outer edge)
+ * - No arrow body overlaps a Mirror tile or crosses a Switch Gate seam
+ * - Every gate is internal and every mirror is within bounds with unique coords
  */
 export function validateLevelStructure(level: LevelDef): string[] {
   const errors: string[] = [];
   const seenCells = new Map<string, string>();
+  const mirrorCells = new Map<string, string>();
 
   for (const gate of level.gates) {
-    const maxSeam = gate.orientation === 'horizontal' ? level.rows - 1 : level.cols - 1;
+    const maxSeam =
+      gate.orientation === 'horizontal' ? level.rows - 1 : level.cols - 1;
+    const maxPerp =
+      gate.orientation === 'horizontal' ? level.cols - 1 : level.rows - 1;
     if (gate.seam <= 0 || gate.seam >= maxSeam) {
-      errors.push(`Gate ${gate.id} seam ${gate.seam} is not strictly internal.`);
+      errors.push(
+        `Gate ${gate.id} seam ${gate.seam} is not strictly internal.`
+      );
     }
+    if (gate.from < 0 || gate.to > maxPerp || gate.from > gate.to) {
+      errors.push(
+        `Gate ${gate.id} span [${gate.from}, ${gate.to}] is out of bounds.`
+      );
+    }
+  }
+
+  for (const mirror of level.mirrors) {
+    if (
+      mirror.x < 0 ||
+      mirror.x >= level.cols ||
+      mirror.y < 0 ||
+      mirror.y >= level.rows
+    ) {
+      errors.push(
+        `Mirror ${mirror.id} (${mirror.x},${mirror.y}) is out of bounds.`
+      );
+    }
+    const mKey = `${mirror.x},${mirror.y}`;
+    if (mirrorCells.has(mKey)) {
+      errors.push(
+        `Mirror ${mirror.id} overlaps mirror ${mirrorCells.get(mKey)} at ${mKey}.`
+      );
+    }
+    mirrorCells.set(mKey, mirror.id);
   }
 
   for (const arrow of level.arrows) {
@@ -407,6 +598,12 @@ export function validateLevelStructure(level: LevelDef): string[] {
       }
       selfCells.add(key);
 
+      if (mirrorCells.has(key)) {
+        errors.push(
+          `Arrow ${arrow.id} overlaps mirror ${mirrorCells.get(key)} at ${key}.`
+        );
+      }
+
       const owner = seenCells.get(key);
       if (owner) {
         errors.push(`Cell ${key} overlaps between ${owner} and ${arrow.id}.`);
@@ -417,7 +614,9 @@ export function validateLevelStructure(level: LevelDef): string[] {
         const prev = arrow.cells[i - 1];
         const dist = Math.abs(c.x - prev.x) + Math.abs(c.y - prev.y);
         if (dist !== 1) {
-          errors.push(`Arrow ${arrow.id} segment ${i - 1}->${i} is not orthogonal unit step.`);
+          errors.push(
+            `Arrow ${arrow.id} segment ${i - 1}->${i} is not orthogonal unit step.`
+          );
         }
         for (const gate of level.gates) {
           if (doesStepCrossGate(prev, c, gate)) {

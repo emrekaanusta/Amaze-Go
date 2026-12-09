@@ -1,16 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { ArrowDef, GameState, LevelDef, SwitchGateDef } from '../game/types';
+import type {
+  ArrowDef,
+  GameState,
+  LevelDef,
+  MirrorDef,
+  SwitchGateDef,
+} from '../game/types';
 import {
   buildArrowGeometry,
   gridPointToSvg,
   samplePolylineAtDistance,
   type Point2D,
 } from '../game/svgPath';
-import { getArrowDirection, getArrowExitEdgePoint } from '../game/engine';
+import { getArrowExitEdgePoint } from '../game/engine';
 
 export interface ActiveExitAnim {
   arrowId: string;
   progress: number; // 0..1
+  travelDistance: number;
 }
 
 export interface KeyFlightAnim {
@@ -49,6 +56,7 @@ interface GameBoardProps {
   shakingArrowId: string | null;
   blockingGatePulseId: string | null;
   blockingArrowPulseId: string | null;
+  activeMirrorHitIds: string[];
   activeExitAnim: ActiveExitAnim | null;
   keyFlightAnim: KeyFlightAnim | null;
   gateDestroyAnim: GateDestroyAnim | null;
@@ -82,6 +90,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   shakingArrowId,
   blockingGatePulseId,
   blockingArrowPulseId,
+  activeMirrorHitIds,
   activeExitAnim,
   keyFlightAnim,
   gateDestroyAnim,
@@ -104,7 +113,14 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     for (const arrow of level.arrows) {
       map.set(
         arrow.id,
-        buildArrowGeometry(arrow, level.cols, level.rows, cellSize, padding)
+        buildArrowGeometry(
+          arrow,
+          level.cols,
+          level.rows,
+          cellSize,
+          padding,
+          level.mirrors
+        )
       );
     }
     return map;
@@ -118,19 +134,120 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     () => new Set(gameState.lockedGateIds),
     [gameState.lockedGateIds]
   );
+  const mirrorHitSet = useMemo(
+    () => new Set(activeMirrorHitIds),
+    [activeMirrorHitIds]
+  );
 
-  // Determine if a hovered/hinted Key Arrow should show a subtle pairing tether to its gate
   const hoveredArrow = useMemo(
     () => level.arrows.find((a) => a.id === (hoveredArrowId ?? hintArrowId)),
     [level.arrows, hoveredArrowId, hintArrowId]
   );
 
-  // Clear hover if that arrow was just removed
   useEffect(() => {
     if (hoveredArrowId && !remainingSet.has(hoveredArrowId)) {
       setHoveredArrowId(null);
     }
   }, [hoveredArrowId, remainingSet]);
+
+  const renderMirror = (mirror: MirrorDef) => {
+    const cx = padding + (mirror.x + 0.5) * cellSize;
+    const cy = padding + (mirror.y + 0.5) * cellSize;
+    const tileHalf = cellSize * 0.41;
+    const barHalf = cellSize * 0.27;
+    const isHit = mirrorHitSet.has(mirror.id);
+    const isForward = mirror.orientation === '/';
+
+    // '/' goes bottom-left -> top-right; '\' goes top-left -> bottom-right
+    const x1 = cx - barHalf;
+    const y1 = isForward ? cy + barHalf : cy - barHalf;
+    const x2 = cx + barHalf;
+    const y2 = isForward ? cy - barHalf : cy + barHalf;
+
+    return (
+      <g
+        key={mirror.id}
+        data-mirror-id={mirror.id}
+        data-mirror-orientation={mirror.orientation}
+        data-mirror-active={isHit ? 'true' : 'false'}
+        transform={`translate(${cx.toFixed(2)}, ${cy.toFixed(2)}) scale(${
+          isHit ? 1.1 : 1
+        }) translate(${(-cx).toFixed(2)}, ${(-cy).toFixed(2)})`}
+        style={{ transition: 'transform 140ms ease-out' }}
+      >
+        {/* Subtle warm-craft square housing aligned cleanly with the dotted grid */}
+        <rect
+          x={cx - tileHalf}
+          y={cy - tileHalf}
+          width={tileHalf * 2}
+          height={tileHalf * 2}
+          rx={Math.max(5, cellSize * 0.18)}
+          fill={isHit ? '#FFF5DC' : '#FBF7F0'}
+          stroke={isHit ? '#D4A13B' : '#D5C3A8'}
+          strokeWidth={isHit ? 2.2 : 1.5}
+        />
+
+        {/* Diagonal wood/gold mirror blade */}
+        <line
+          x1={x1}
+          y1={y1}
+          x2={x2}
+          y2={y2}
+          stroke={isHit ? '#D4A13B' : '#6B4F3B'}
+          strokeWidth={Math.max(5.5, cellSize * 0.17)}
+          strokeLinecap="round"
+        />
+
+        {/* Warm cream/gold specular core so '/' vs '\' angle is unambiguous */}
+        <line
+          x1={x1}
+          y1={y1}
+          x2={x2}
+          y2={y2}
+          stroke={isHit ? '#FFFDF9' : '#E7C16B'}
+          strokeWidth={Math.max(2.2, cellSize * 0.065)}
+          strokeLinecap="round"
+        />
+
+        {/* Tactile corner end caps matching Switch Gate craftsmanship */}
+        <circle
+          cx={x1}
+          cy={y1}
+          r={Math.max(2.6, cellSize * 0.07)}
+          fill="#FFFDF9"
+          stroke={isHit ? '#D4A13B' : '#6B4F3B'}
+          strokeWidth={1.6}
+        />
+        <circle
+          cx={x2}
+          cy={y2}
+          r={Math.max(2.6, cellSize * 0.07)}
+          fill="#FFFDF9"
+          stroke={isHit ? '#D4A13B' : '#6B4F3B'}
+          strokeWidth={1.6}
+        />
+
+        {/* Contact glint bursts when an arrow bends off this mirror */}
+        {isHit && (
+          <g pointerEvents="none">
+            <circle
+              cx={cx}
+              cy={cy}
+              r={tileHalf * 1.15}
+              fill="none"
+              stroke="#D4A13B"
+              strokeWidth={1.8}
+              opacity={0.65}
+            />
+            <circle cx={cx - tileHalf * 0.85} cy={cy - tileHalf * 0.85} r={2.4} fill="#D4A13B" />
+            <circle cx={cx + tileHalf * 0.85} cy={cy - tileHalf * 0.85} r={2.2} fill="#E7C16B" />
+            <circle cx={cx - tileHalf * 0.85} cy={cy + tileHalf * 0.85} r={2.2} fill="#E7C16B" />
+            <circle cx={cx + tileHalf * 0.85} cy={cy + tileHalf * 0.85} r={2.4} fill="#D4A13B" />
+          </g>
+        )}
+      </g>
+    );
+  };
 
   const renderArrow = (arrow: ArrowDef) => {
     const isRemaining = remainingSet.has(arrow.id);
@@ -157,16 +274,13 @@ export const GameBoard: React.FC<GameBoardProps> = ({
       strokeColor = '#4A3325';
     }
 
-    // Compute exiting slide offset if currently animating out
-    const exitDistance =
-      Math.max(level.cols, level.rows) * cellSize + cellSize * 1.8;
-    const travel = isExiting ? activeExitAnim!.progress * exitDistance : 0;
+    const travel = isExiting
+      ? activeExitAnim!.progress * activeExitAnim!.travelDistance
+      : 0;
 
-    // Sample tip position & angle for arrowhead
     const tipDist = geom.bodyLength + travel;
     const tipSample = samplePolylineAtDistance(geom.extendedPoints, tipDist);
 
-    // Sample key badge position near the tail of the arrow (cell 0 -> slightly forward)
     const tailOffset = Math.min(geom.bodyLength * 0.22, cellSize * 0.28);
     const keySample = samplePolylineAtDistance(
       geom.extendedPoints,
@@ -174,15 +288,15 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     );
 
     const opacity =
-      isExiting && activeExitAnim!.progress > 0.72
-        ? Math.max(0, 1 - (activeExitAnim!.progress - 0.72) / 0.28)
+      isExiting && activeExitAnim!.progress > 0.78
+        ? Math.max(0, 1 - (activeExitAnim!.progress - 0.78) / 0.22)
         : 1;
 
-    // Check if the arrow head is already outside the board clip during exit
-    const dir = getArrowDirection(arrow);
+    // Orient head tip offset along the instantaneous curve tangent (critical for reflected bends!)
+    const tipAngleRad = (tipSample.angleDeg * Math.PI) / 180;
     const headBaseTip = {
-      x: tipSample.x + dir.dx * (cellSize * 0.14),
-      y: tipSample.y + dir.dy * (cellSize * 0.14),
+      x: tipSample.x + Math.cos(tipAngleRad) * (cellSize * 0.14),
+      y: tipSample.y + Math.sin(tipAngleRad) * (cellSize * 0.14),
     };
 
     return (
@@ -218,7 +332,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           isShaking ? 'animate-arrow-shake' : ''
         }`}
       >
-        {/* Invisible wide hit-area along the arrow body for comfortable mobile tapping */}
+        {/* Invisible wide hit-area along the arrow body */}
         <path
           d={geom.d}
           fill="none"
@@ -234,7 +348,11 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           <path
             d={geom.d}
             fill="none"
-            stroke={isHinted ? 'rgba(212, 161, 59, 0.36)' : 'rgba(107, 79, 59, 0.14)'}
+            stroke={
+              isHinted
+                ? 'rgba(212, 161, 59, 0.36)'
+                : 'rgba(107, 79, 59, 0.14)'
+            }
             strokeWidth={strokeWidth * 2.4}
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -242,7 +360,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           />
         )}
 
-        {/* Main rounded arrow shaft (slides along extended path when exiting) */}
+        {/* Main rounded arrow shaft (glides along reflected path on exit) */}
         <path
           d={isExiting ? geom.extendedD : geom.d}
           fill="none"
@@ -258,7 +376,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           strokeDashoffset={isExiting ? -travel : undefined}
         />
 
-        {/* Crisp triangular arrowhead aligned to the instantaneous tangent */}
+        {/* Crisp triangular arrowhead aligned to instantaneous tangent */}
         <g
           transform={`translate(${headBaseTip.x.toFixed(2)}, ${headBaseTip.y.toFixed(
             2
@@ -290,7 +408,6 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               stroke="#D4A13B"
               strokeWidth={2.2}
             />
-            {/* Minimal clean key silhouette */}
             <circle
               cx={-2.6}
               cy={0}
@@ -316,13 +433,10 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     const isLocked = lockedGateSet.has(gate.id);
     const isDestroying = gateDestroyAnim?.gateId === gate.id;
 
-    // Important Rule: Once unlocked and destruction animation finishes,
-    // the gate completely disappears from the board!
     if (!isLocked && !isDestroying) return null;
 
     const coords = getGateSvgCoordinates(gate, cellSize, padding);
     const isPulsing = blockingGatePulseId === gate.id;
-    const isHorizontal = gate.orientation === 'horizontal';
 
     const flashScale =
       isDestroying && gateDestroyAnim?.phase === 'flash'
@@ -348,13 +462,11 @@ export const GameBoard: React.FC<GameBoardProps> = ({
         data-gate-id={gate.id}
         data-gate-state={isDestroying ? gateDestroyAnim!.phase : 'locked'}
       >
-        {/* Intact / Flashing Gate Barrier */}
         {barOpacity > 0.01 && (
           <g
             style={{ opacity: barOpacity }}
             transform={`translate(${coords.cx}, ${coords.cy}) scale(${flashScale}) translate(${-coords.cx}, ${-coords.cy})`}
           >
-            {/* Subtle cream separation halo so barrier reads cleanly over dots */}
             <line
               x1={coords.x1}
               y1={coords.y1}
@@ -364,8 +476,6 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               strokeWidth={Math.max(12, cellSize * 0.34)}
               strokeLinecap="round"
             />
-
-            {/* Main barrier beam */}
             <line
               x1={coords.x1}
               y1={coords.y1}
@@ -375,8 +485,6 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               strokeWidth={Math.max(8, cellSize * 0.22)}
               strokeLinecap="round"
             />
-
-            {/* Tactile slotted warm-gold center stripe */}
             <line
               x1={coords.x1}
               y1={coords.y1}
@@ -385,10 +493,8 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               stroke={inlayColor}
               strokeWidth={Math.max(2.5, cellSize * 0.07)}
               strokeLinecap="round"
-              strokeDasharray={isHorizontal ? '6 5' : '6 5'}
+              strokeDasharray="6 5"
             />
-
-            {/* Two visually distinct rounded endpoints */}
             <circle
               cx={coords.x1}
               cy={coords.y1}
@@ -406,7 +512,6 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               strokeWidth={2.5}
             />
 
-            {/* Central Lock Medallion */}
             <g transform={`translate(${coords.cx}, ${coords.cy})`}>
               <circle
                 r={Math.max(11, cellSize * 0.3)}
@@ -418,7 +523,6 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                 stroke={barColor}
                 strokeWidth={2.4}
               />
-              {/* Compact padlock icon */}
               <path
                 d="M -3.5 -1.5 V -4 A 3.5 3.5 0 0 1 3.5 -4 V -1.5"
                 fill="none"
@@ -446,7 +550,6 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           </g>
         )}
 
-        {/* Shatter / Dissolve Particle Burst */}
         {isDestroying &&
           gateDestroyAnim?.phase === 'shatter' &&
           gateDestroyAnim.particles.map((p) => {
@@ -485,7 +588,6 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     );
   };
 
-  // Render Key Flight animation with smooth curved trajectory & fading dot trail
   const renderKeyFlight = () => {
     if (!keyFlightAnim) return null;
     const { start, control, end, progress } = keyFlightAnim;
@@ -503,7 +605,6 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
     return (
       <g data-testid="key-flight-effect" pointerEvents="none">
-        {/* Subtle dashed arc guide */}
         <path
           d={`M ${start.x.toFixed(1)} ${start.y.toFixed(1)} Q ${control.x.toFixed(
             1
@@ -514,7 +615,6 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           strokeDasharray="4 4"
         />
 
-        {/* Soft fading trail dots */}
         {trailSteps.map((offset, idx) => {
           const tSample = progress - offset;
           if (tSample <= 0) return null;
@@ -531,7 +631,6 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           );
         })}
 
-        {/* Travelling Key Icon */}
         <g
           transform={`translate(${current.x.toFixed(1)}, ${current.y.toFixed(
             1
@@ -563,7 +662,6 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     );
   };
 
-  // Optional subtle tether when hovering/hinting a Key Arrow whose gate is locked
   const renderKeyGateTether = () => {
     if (!hoveredArrow?.keyForGateId) return null;
     if (!lockedGateSet.has(hoveredArrow.keyForGateId)) return null;
@@ -614,7 +712,6 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           )}
         </g>
 
-        {/* Optional faint grid lines when Grid Overview toggle is active */}
         {showGrid && (
           <g pointerEvents="none" opacity={0.38}>
             {Array.from({ length: level.cols + 1 }).map((_, c) => (
@@ -644,8 +741,10 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           </g>
         )}
 
-        {/* Pairing tether on hover/hint */}
         {renderKeyGateTether()}
+
+        {/* Mirrors layer */}
+        <g>{level.mirrors.map(renderMirror)}</g>
 
         {/* Arrows layer */}
         <g>{level.arrows.map(renderArrow)}</g>
@@ -667,12 +766,16 @@ export function computeKeyFlightEndpoints(
 ): { start: Point2D; control: Point2D; end: Point2D } {
   const cellSize = level.cols <= 6 ? 56 : level.cols <= 8 ? 44 : 36;
   const padding = Math.round(cellSize * 0.72);
-  const exitGrid = getArrowExitEdgePoint(arrow, level.cols, level.rows);
+  const exitGrid = getArrowExitEdgePoint(
+    arrow,
+    level.cols,
+    level.rows,
+    level.mirrors
+  );
   const start = gridPointToSvg(exitGrid, cellSize, padding);
   const gateCoords = getGateSvgCoordinates(gate, cellSize, padding);
   const end = { x: gateCoords.cx, y: gateCoords.cy };
 
-  // Smooth elevated curve midpoint
   const midX = (start.x + end.x) / 2;
   const midY = (start.y + end.y) / 2;
   const dx = end.x - start.x;

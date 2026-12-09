@@ -1,3 +1,5 @@
+export type ObstacleMode = 'switch_gate' | 'mirror';
+
 export interface GridPoint {
   x: number;
   y: number;
@@ -35,8 +37,25 @@ export interface SwitchGateDef {
   label?: string;
 }
 
+export type MirrorOrientation = '/' | '\\';
+
+export interface MirrorDef {
+  id: string;
+  x: number;
+  y: number;
+  orientation: MirrorOrientation;
+}
+
+export interface ReflectionEvent {
+  mirrorId: string;
+  cell: GridPoint;
+  incoming: Direction;
+  outgoing: Direction;
+}
+
 export interface LevelDef {
   id: number;
+  mode: ObstacleMode;
   numberLabel: string;
   title: string;
   subtitle: string;
@@ -47,10 +66,12 @@ export interface LevelDef {
   maxLives: number;
   arrows: ArrowDef[];
   gates: SwitchGateDef[];
+  mirrors: MirrorDef[];
 }
 
 export interface GameState {
   levelId: number;
+  mode: ObstacleMode;
   cols: number;
   rows: number;
   lives: number;
@@ -63,10 +84,17 @@ export interface GameState {
 
 export interface MoveEvaluation {
   valid: boolean;
-  reason?: 'blocked_by_gate' | 'blocked_by_arrow' | 'not_found' | 'game_over';
+  reason?:
+    | 'blocked_by_gate'
+    | 'blocked_by_arrow'
+    | 'cyclic_mirror_route'
+    | 'not_found'
+    | 'game_over';
   blockingGateId?: string;
   blockingArrowId?: string;
   unlockedGateId?: string;
   exitPoint?: GridPoint;
+  exitDirection?: Direction;
+  reflections?: ReflectionEvent[];
   nextState: GameState;
 }

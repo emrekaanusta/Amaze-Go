@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Redirecting — Amaze GO! Case Study</title>
+    <script>
+      (function () {
+        var pathSegments = window.location.pathname.split('/').filter(Boolean);
+        var base = pathSegments.length > 0 ? '/' + pathSegments[0] + '/' : '/';
+        window.location.replace(base + (window.location.hash || ''));
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>

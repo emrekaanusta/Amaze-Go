@@ -9,13 +9,15 @@ import {
   VolumeX,
   Check,
 } from 'lucide-react';
-import { LEVELS } from '../game/levels';
+import { LEVELS_BY_MODE } from '../game/levels';
 import {
   createInitialGameState,
   evaluateTap,
   findHintArrowId,
+  inspectArrowPath,
 } from '../game/engine';
-import type { GameState, LevelDef } from '../game/types';
+import { buildArrowGeometry } from '../game/svgPath';
+import type { GameState, LevelDef, ObstacleMode } from '../game/types';
 import { soundEngine } from '../game/sound';
 import {
   computeKeyFlightEndpoints,
@@ -27,6 +29,7 @@ import {
 } from './GameBoard';
 
 interface PlayablePrototypeProps {
+  mode: ObstacleMode;
   activeLevelId: number;
   onSelectLevel: (levelId: number) => void;
 }
@@ -63,16 +66,23 @@ const DropletIcon: React.FC<{ filled: boolean; popping?: boolean }> = ({
 );
 
 export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
+  mode,
   activeLevelId,
   onSelectLevel,
 }) => {
+  const modeLevels = LEVELS_BY_MODE[mode];
   const level: LevelDef =
-    LEVELS.find((l) => l.id === activeLevelId) ?? LEVELS[0];
+    modeLevels.find((l) => l.id === activeLevelId) ?? modeLevels[0];
 
   const [gameState, setGameState] = useState<GameState>(() =>
     createInitialGameState(level)
   );
-  const [completedLevels, setCompletedLevels] = useState<number[]>([]);
+  const [completedByMode, setCompletedByMode] = useState<
+    Record<ObstacleMode, number[]>
+  >({
+    switch_gate: [],
+    mirror: [],
+  });
   const [showLevelPicker, setShowLevelPicker] = useState<boolean>(false);
   const [showGrid, setShowGrid] = useState<boolean>(false);
   const [soundOn, setSoundOn] = useState<boolean>(true);
@@ -84,6 +94,7 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
   const [blockingArrowPulseId, setBlockingArrowPulseId] = useState<
     string | null
   >(null);
+  const [activeMirrorHitIds, setActiveMirrorHitIds] = useState<string[]>([]);
   const [feedbackText, setFeedbackText] = useState<string | null>(null);
   const [poppingDropletIdx, setPoppingDropletIdx] = useState<number | null>(
     null
@@ -125,6 +136,7 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
       setShakingArrowId(null);
       setBlockingGatePulseId(null);
       setBlockingArrowPulseId(null);
+      setActiveMirrorHitIds([]);
       setPoppingDropletIdx(null);
       setFeedbackText(null);
       setGameState(createInitialGameState(targetLevel));
@@ -132,12 +144,12 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
     [clearScheduled]
   );
 
-  // Sync when activeLevelId changes externally
+  // Isolate and reset board whenever mode or activeLevelId changes
   useEffect(() => {
+    setShowLevelPicker(false);
     resetBoardForLevel(level);
-  }, [level, resetBoardForLevel]);
+  }, [mode, level, resetBoardForLevel]);
 
-  // Reflect state on document.body.dataset.state for testing & shell parity
   useEffect(() => {
     if (showLevelPicker) {
       document.body.dataset.state = 'title';
@@ -195,11 +207,27 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
     if (hintId) {
       setHintArrowId(hintId);
       const hintArrow = level.arrows.find((a) => a.id === hintId);
-      setFeedbackText(
-        hintArrow?.keyForGateId
-          ? 'Hint: Tap the Key Arrow to unlock the Switch Gate.'
-          : 'Hint: Tap the highlighted arrow—its exit lane is clear.'
-      );
+      if (hintArrow?.keyForGateId) {
+        setFeedbackText('Hint: Tap the Key Arrow to unlock the Switch Gate.');
+        return;
+      }
+      if (hintArrow && level.mirrors.length > 0) {
+        const check = inspectArrowPath(
+          hintArrow,
+          level,
+          gameState.remainingArrowIds,
+          gameState.lockedGateIds
+        );
+        if (check.reflections.length > 0) {
+          setFeedbackText(
+            `Hint: Tap the highlighted arrow—it reflects through ${
+              check.reflections.length
+            } ${check.reflections.length === 1 ? 'mirror' : 'mirrors'} to exit.`
+          );
+          return;
+        }
+      }
+      setFeedbackText('Hint: Tap the highlighted arrow—its exit lane is clear.');
     }
   };
 
@@ -215,15 +243,22 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
 
     if (!evaluation.valid) {
       soundEngine.playBlocked();
-      const lostIdx = evaluation.nextState.lives; // index of droplet just lost
+      const lostIdx = evaluation.nextState.lives;
       setPoppingDropletIdx(lostIdx);
       setShakingArrowId(arrowId);
+
       if (evaluation.reason === 'blocked_by_gate') {
         setBlockingGatePulseId(evaluation.blockingGateId ?? null);
         setFeedbackText('Blocked by locked Switch Gate (-1 life).');
+      } else if (evaluation.reason === 'cyclic_mirror_route') {
+        setFeedbackText('Reflected route loops endlessly (-1 life).');
       } else {
         setBlockingArrowPulseId(evaluation.blockingArrowId ?? null);
-        setFeedbackText('Path blocked by another arrow (-1 life).');
+        setFeedbackText(
+          evaluation.reflections && evaluation.reflections.length > 0
+            ? 'Reflected path blocked by another arrow (-1 life).'
+            : 'Path blocked by another arrow (-1 life).'
+        );
       }
 
       setGameState(evaluation.nextState);
@@ -238,37 +273,93 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
       return;
     }
 
-    // Valid move! Lock interactions during exit & optional key-gate sequence
+    // Valid move! Lock interactions during exit (& optional reflection / key-gate sequence)
     setIsBusy(true);
-    setFeedbackText(null);
+    setFeedbackText(
+      evaluation.reflections && evaluation.reflections.length > 0
+        ? `Reflected ${
+            evaluation.reflections.length === 1
+              ? 'once'
+              : `${evaluation.reflections.length} times`
+          }—lane clear!`
+        : null
+    );
     soundEngine.playSlide();
+
+    const cellSize = level.cols <= 6 ? 56 : level.cols <= 8 ? 44 : 36;
+    const padding = Math.round(cellSize * 0.72);
+    const geom = buildArrowGeometry(
+      arrow,
+      level.cols,
+      level.rows,
+      cellSize,
+      padding,
+      level.mirrors
+    );
+    const travelDistance = geom.exitTravelDistance;
+    const exitDurationMs = Math.min(
+      620,
+      Math.max(240, Math.round(travelDistance * 0.95))
+    );
+    const triggeredMirrors = new Set<string>();
 
     const finishMove = (finalState: GameState) => {
       setGameState(finalState);
       setActiveExitAnim(null);
       setKeyFlightAnim(null);
       setGateDestroyAnim(null);
+      setActiveMirrorHitIds([]);
       setIsBusy(false);
 
       if (finalState.status === 'won') {
         soundEngine.playVictory();
-        setCompletedLevels((prev) =>
-          prev.includes(level.id) ? prev : [...prev, level.id]
-        );
+        setCompletedByMode((prev) => ({
+          ...prev,
+          [mode]: prev[mode].includes(level.id)
+            ? prev[mode]
+            : [...prev[mode], level.id],
+        }));
       }
     };
 
-    // 1. Animate arrow sliding out along its actual rounded path
+    // 1. Animate arrow sliding smoothly along its path & any 90° mirror reflections
     animatePhase(
-      240,
+      exitDurationMs,
       (raw) => {
-        const eased = 1 - Math.pow(1 - raw, 3);
-        setActiveExitAnim({ arrowId, progress: eased });
+        const eased = 1 - Math.pow(1 - raw, 2.2);
+        const travel = eased * travelDistance;
+        const tipDist = geom.bodyLength + travel;
+
+        // Trigger mirror flash & chime right as arrowhead passes each mirror
+        for (const marker of geom.mirrorMarkers) {
+          if (
+            tipDist >= marker.distanceFromStart &&
+            !triggeredMirrors.has(marker.mirrorId)
+          ) {
+            triggeredMirrors.add(marker.mirrorId);
+            soundEngine.playMirrorReflect();
+            setActiveMirrorHitIds((prev) =>
+              prev.includes(marker.mirrorId) ? prev : [...prev, marker.mirrorId]
+            );
+            const clearMirrorTid = window.setTimeout(() => {
+              setActiveMirrorHitIds((prev) =>
+                prev.filter((id) => id !== marker.mirrorId)
+              );
+            }, 280);
+            timeoutsRef.current.push(clearMirrorTid);
+          }
+        }
+
+        setActiveExitAnim({
+          arrowId,
+          progress: eased,
+          travelDistance,
+        });
       },
       () => {
         setActiveExitAnim(null);
 
-        // 2. If this was a Key Arrow, trigger Key Flight -> Gate Unlock Flash -> Gate Dissolve!
+        // 2. If Key Arrow (Switch Gate mode), trigger Key Flight -> Gate Unlock Flash -> Dissolve!
         if (evaluation.unlockedGateId) {
           const unlockedGate = level.gates.find(
             (g) => g.id === evaluation.unlockedGateId
@@ -279,8 +370,6 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
             return;
           }
 
-          // Update remaining arrows immediately so board reflects arrow exited,
-          // while keeping gate locked visually until key arrives
           setGameState({
             ...evaluation.nextState,
             lockedGateIds: gameState.lockedGateIds,
@@ -315,7 +404,6 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
               setKeyFlightAnim(null);
               soundEngine.playGateUnlock();
 
-              // Phase 2a: Unlocking flash on the lock medallion
               setGateDestroyAnim({
                 gateId: unlockedGate.id,
                 phase: 'flash',
@@ -334,7 +422,6 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
                   });
                 },
                 () => {
-                  // Phase 2b: Barrier fragments & dissolves completely
                   const particles = createGateDestroyParticles(
                     unlockedGate,
                     level
@@ -371,18 +458,20 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
   };
 
   const handleNextLevel = () => {
-    const idx = LEVELS.findIndex((l) => l.id === level.id);
-    const next = LEVELS[(idx + 1) % LEVELS.length];
+    const idx = modeLevels.findIndex((l) => l.id === level.id);
+    const next = modeLevels[(idx + 1) % modeLevels.length];
     setShowLevelPicker(false);
     onSelectLevel(next.id);
   };
 
   const remainingGatesCount = gameState.lockedGateIds.length;
   const remainingArrowsCount = gameState.remainingArrowIds.length;
+  const completedInCurrentMode = completedByMode[mode];
 
   return (
     <div
       data-testid="playable-prototype-frame"
+      data-mode={mode}
       className="relative w-full max-w-[390px] mx-auto rounded-[34px] bg-[#F4EBDC] border-[6px] border-[#E7DAC5] shadow-[0_24px_60px_rgba(74,51,37,0.14)] overflow-hidden flex flex-col min-h-[570px]"
     >
       {/* Top Game Navigation */}
@@ -441,7 +530,8 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
             className={`text-[12.5px] leading-snug font-medium transition-colors ${
               feedbackText?.includes('-1 life')
                 ? 'text-[#B84738]'
-                : feedbackText?.includes('unlocked')
+                : feedbackText?.includes('unlocked') ||
+                  feedbackText?.includes('Reflected')
                 ? 'text-[#9B6B16]'
                 : 'text-[#8C715B]'
             }`}
@@ -450,7 +540,13 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
           </p>
           <p className="text-[11px] text-[#9E846E] font-mono-tabular mt-0.5 whitespace-nowrap">
             {remainingArrowsCount} arrows ·{' '}
-            {remainingGatesCount === 0 ? 'Gate open' : '1 locked gate'}
+            {mode === 'switch_gate'
+              ? remainingGatesCount === 0
+                ? 'Gate open'
+                : '1 locked gate'
+              : `${level.mirrors.length} ${
+                  level.mirrors.length === 1 ? 'mirror' : 'mirrors'
+                }`}
           </p>
         </div>
       </div>
@@ -465,6 +561,7 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
           shakingArrowId={shakingArrowId}
           blockingGatePulseId={blockingGatePulseId}
           blockingArrowPulseId={blockingArrowPulseId}
+          activeMirrorHitIds={activeMirrorHitIds}
           activeExitAnim={activeExitAnim}
           keyFlightAnim={keyFlightAnim}
           gateDestroyAnim={gateDestroyAnim}
@@ -473,7 +570,7 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
         />
       </div>
 
-      {/* Bottom Circular Action Buttons (matching reference layout) */}
+      {/* Bottom Circular Action Buttons */}
       <div className="flex items-center justify-center gap-5 pb-6 pt-2 px-5">
         <button
           type="button"
@@ -512,7 +609,7 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
         </button>
       </div>
 
-      {/* Level Picker Overlay inside Phone Frame */}
+      {/* Level Picker Overlay */}
       {showLevelPicker && (
         <div
           role="dialog"
@@ -528,7 +625,9 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
                 GO!
               </span>
               <p className="text-xs text-[#8C715B] mt-0.5">
-                Switch Gate Prototype Levels
+                {mode === 'switch_gate'
+                  ? 'Switch Gate Prototype Levels'
+                  : 'Mirror Prototype Levels'}
               </p>
             </div>
             <button
@@ -541,9 +640,9 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
           </div>
 
           <div className="space-y-3 flex-1 overflow-y-auto">
-            {LEVELS.map((lvl) => {
+            {modeLevels.map((lvl) => {
               const isCurrent = lvl.id === level.id;
-              const isDone = completedLevels.includes(lvl.id);
+              const isDone = completedInCurrentMode.includes(lvl.id);
               return (
                 <button
                   key={lvl.id}
@@ -607,8 +706,12 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
             </h3>
             <p className="text-sm text-[#8C715B] mt-1.5">
               {gameState.status === 'won'
-                ? 'Switch Gate unlocked and every arrow exited cleanly.'
-                : 'Closed Switch Gates and intersecting arrows cost a life.'}
+                ? mode === 'switch_gate'
+                  ? 'Switch Gate unlocked and every arrow exited cleanly.'
+                  : 'Every reflected route traced and cleared cleanly.'
+                : mode === 'switch_gate'
+                ? 'Closed Switch Gates and intersecting arrows cost a life.'
+                : 'Blocked reflected lanes and mirror loops cost a life.'}
             </p>
 
             <div className="grid grid-cols-2 gap-3 my-5">
@@ -628,7 +731,7 @@ export const PlayablePrototype: React.FC<PlayablePrototypeProps> = ({
 
             {gameState.status === 'won' ? (
               <div className="flex flex-col gap-2.5">
-                {level.id < LEVELS.length ? (
+                {level.id < modeLevels.length ? (
                   <button
                     type="button"
                     data-start="true"
