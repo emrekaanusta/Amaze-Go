@@ -17,7 +17,7 @@ import {
 } from './components/CaseStudySections';
 
 export default function App() {
-  const [activeMode, setActiveMode] = useState<ObstacleMode>('switch_gate');
+  const [activeMode, setActiveMode] = useState<ObstacleMode>('mirror');
   const [activeLevelId, setActiveLevelId] = useState<number>(1);
   const prototypeRef = useRef<HTMLElement | null>(null);
 
@@ -84,17 +84,6 @@ export default function App() {
               <div className="mt-5 inline-flex items-center gap-1.5 p-1 rounded-2xl bg-[#E7DAC5] border border-[#DCCBB0]">
                 <button
                   type="button"
-                  onClick={() => handleSelectMode('switch_gate')}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-display font-extrabold transition-all cursor-pointer ${
-                    isSwitchGate
-                      ? 'bg-[#FFFDF9] text-[#4A3325] shadow-sm'
-                      : 'text-[#7C614C] hover:text-[#4A3325]'
-                  }`}
-                >
-                  01 · Switch Gate
-                </button>
-                <button
-                  type="button"
                   onClick={() => handleSelectMode('mirror')}
                   className={`px-3.5 py-1.5 rounded-xl text-xs font-display font-extrabold transition-all cursor-pointer ${
                     !isSwitchGate
@@ -102,7 +91,18 @@ export default function App() {
                       : 'text-[#7C614C] hover:text-[#4A3325]'
                   }`}
                 >
-                  02 · Mirror
+                  01 · Mirror
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectMode('switch_gate')}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-display font-extrabold transition-all cursor-pointer ${
+                    isSwitchGate
+                      ? 'bg-[#FFFDF9] text-[#4A3325] shadow-sm'
+                      : 'text-[#7C614C] hover:text-[#4A3325]'
+                  }`}
+                >
+                  02 · Switch Gate
                 </button>
               </div>
 
@@ -235,19 +235,6 @@ export default function App() {
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={isSwitchGate}
-                    onClick={() => handleSelectMode('switch_gate')}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-display font-extrabold transition-all whitespace-nowrap cursor-pointer ${
-                      isSwitchGate
-                        ? 'bg-[#6B4F3B] text-[#FFFDF9] shadow-sm'
-                        : 'text-[#6B4F3B] hover:text-[#4A3325]'
-                    }`}
-                  >
-                    Switch Gate
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
                     aria-selected={!isSwitchGate}
                     onClick={() => handleSelectMode('mirror')}
                     className={`px-3.5 py-1.5 rounded-lg text-xs font-display font-extrabold transition-all whitespace-nowrap cursor-pointer ${
@@ -257,6 +244,19 @@ export default function App() {
                     }`}
                   >
                     Mirror
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isSwitchGate}
+                    onClick={() => handleSelectMode('switch_gate')}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-display font-extrabold transition-all whitespace-nowrap cursor-pointer ${
+                      isSwitchGate
+                        ? 'bg-[#6B4F3B] text-[#FFFDF9] shadow-sm'
+                        : 'text-[#6B4F3B] hover:text-[#4A3325]'
+                    }`}
+                  >
+                    Switch Gate
                   </button>
                 </div>
 
@@ -369,7 +369,7 @@ export default function App() {
             <span className="mx-2" aria-hidden="true">
               ·
             </span>
-            <span>Switch Gate &amp; Mirror Interactive Case Study</span>
+            <span>Mirror &amp; Switch Gate Interactive Case Study</span>
           </div>
           <button
             type="button"

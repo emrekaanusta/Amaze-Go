@@ -78,18 +78,6 @@ export const CaseStudyHeader: React.FC<CaseStudyHeaderProps> = ({
         >
           <button
             type="button"
-            onClick={() => onSelectMode('switch_gate')}
-            aria-pressed={activeMode === 'switch_gate'}
-            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-display font-extrabold whitespace-nowrap transition-colors cursor-pointer ${
-              activeMode === 'switch_gate'
-                ? 'bg-[#FFFDF9] text-[#4A3325] shadow-sm'
-                : 'text-[#7E624D] hover:text-[#4A3325]'
-            }`}
-          >
-            Switch Gate
-          </button>
-          <button
-            type="button"
             onClick={() => onSelectMode('mirror')}
             aria-pressed={activeMode === 'mirror'}
             className={`px-2.5 py-1.5 rounded-lg text-[11px] font-display font-extrabold whitespace-nowrap transition-colors cursor-pointer ${
@@ -99,6 +87,18 @@ export const CaseStudyHeader: React.FC<CaseStudyHeaderProps> = ({
             }`}
           >
             Mirror
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectMode('switch_gate')}
+            aria-pressed={activeMode === 'switch_gate'}
+            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-display font-extrabold whitespace-nowrap transition-colors cursor-pointer ${
+              activeMode === 'switch_gate'
+                ? 'bg-[#FFFDF9] text-[#4A3325] shadow-sm'
+                : 'text-[#7E624D] hover:text-[#4A3325]'
+            }`}
+          >
+            Switch Gate
           </button>
         </div>
 
